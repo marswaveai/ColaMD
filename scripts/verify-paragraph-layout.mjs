@@ -641,7 +641,7 @@ try {
     check(name, await text(), expected)
   }
   // 回车新起的空段按打字后的正文段来排：打字前后段距一样，不跳；退格撤掉空段回到原文，不把引用拆开。
-  for (const [name, doc, caret] of [['正文', '甲\n\n乙', 1], ['引用', '> 甲\n>\n> 乙', 3], ['列表项续段', '- 甲\n\n  乙', 3]]) {
+  for (const [name, doc, caret] of [['正文', '甲\n\n乙', 1], ['引用', '> 甲\n>\n> 乙', 3], ['列表项续段', '- 丙\n\n  甲\n\n  乙', 8]]) {
     const space = rows => { const i = rows.findIndex(row => row.text.includes('甲')); return rows[i + 1].top - rows[i].bottom }
     await reset(doc, caret)
     await key('Enter')
