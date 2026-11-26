@@ -655,7 +655,7 @@ try {
     check(`${name}回车后退格回到原文`, await text(), doc)
     check(`${name}回车后退格光标回到原处`, await evaluate('v.state.selection.main.head'), caret)
     await key('Backspace')
-    check(`${name}回车后连按退格不拆开容器`, !/(^|\n)>>/.test(await text()) && (await text()).includes(doc.slice(doc.indexOf('\n'))))
+    check(`${name}回车后连按退格不拆开容器`, !/(^|\n)>>/.test(await text()) && (await text()).endsWith(doc.slice(caret)))
   }
   {
     await reset('> 甲\n>\n> 乙', 3)
