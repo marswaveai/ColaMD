@@ -262,31 +262,38 @@ try {
       }
     },
     async separatorInput() {
-      // 引用、列表里与表格相邻的分隔空行：打字（含输入法）是在两块之间新起一段，带容器前缀、两侧保留分隔。
-      const cases = [
-        ['> | A | B |\n> |---|---|\n> | x | y |\n>\n> 后文\n', 4, '> | A | B |\n> |---|---|\n> | x | y |\n>\n> 正文\n>\n> 后文\n'],
-        ['> 前文\n>\n> | A | B |\n> |---|---|\n> | x | y |\n', 2, '> 前文\n>\n> 正文\n>\n> | A | B |\n> |---|---|\n> | x | y |\n'],
-        ['- 项\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  后文\n', 2, '- 项\n\n  正文\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  后文\n'],
-        ['- 项\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  后文\n', 6, '- 项\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  正文\n\n  后文\n'],
-      ]
-      for (const [source, line, expected] of cases) for (const where of ['from', 'to']) for (const ime of [false, true]) {
+      // 表格和上下段之间的分隔（引用里是 `>` 行、列表里是空行）被段落排版收成段距，点不进去。
+      // 在空隙里点一下再打字（含输入法）：落点和顶层一致，字留在引用、列表里，表格不变，一步撤销。
+      const sources = {
+        顶层: '前文\n\n| A | B |\n|---|---|\n| x | y |\n\n后文\n',
+        引用: '> 前文\n>\n> | A | B |\n> |---|---|\n> | x | y |\n>\n> 后文\n',
+        列表: '- 前文\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  后文\n',
+      }
+      for (const [name, source] of Object.entries(sources)) for (const side of [-1, 1]) for (const ime of [false, true]) {
         await setDoc(source)
-        await evaluate(`(() => { const l = v.state.doc.line(${line}); v.dispatch({ selection: { anchor: l.${where} } }); v.focus() })()`)
+        await sleep(120)
+        const point = await evaluate(`(() => {
+          const t = document.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect()
+          const lines = [...v.contentDOM.querySelectorAll('.cm-line')].filter(l => !l.closest('.cm-md-table-widget')).map(l => l.getBoundingClientRect())
+          const other = ${side} > 0 ? lines.find(r => r.top >= t.bottom - 1) : lines.filter(r => r.bottom <= t.top + 1).at(-1)
+          return { x: t.left + 40, y: ${side} > 0 ? (t.bottom + other.top) / 2 : (other.bottom + t.top) / 2 }
+        })()`)
+        for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+        await sleep(80)
         if (ime) {
           await send('Input.imeSetComposition', { text: 'zheng', selectionStart: 5, selectionEnd: 5 })
           await send('Input.insertText', { text: '正文' })
           await sleep(120)
           for (let wait = 0; wait < 30 && await evaluate('v.composing'); wait++) await sleep(30)
         } else await type('正文')
-        const label = `${source.startsWith('>') ? '引用' : '列表'}第${line}行${where === 'from' ? '行首' : '行尾'}${ime ? '组字' : '打字'}`
-        check(`${label}新起一段带容器前缀`, await doc() === expected, JSON.stringify(await doc()))
+        // 上方空隙落进表头第一格开头，下方空隙落在下一段开头，顶层本来就是这样。
+        const expected = side < 0 ? source.replace('| A', '| 正文A') : source.replace('后文', '正文后文')
+        const label = `${name}表格${side < 0 ? '上方' : '下方'}空隙点击后${ime ? '组字' : '打字'}`
+        check(`${label}落点与顶层一致且不出容器`, await doc() === expected, JSON.stringify(await doc()))
         check(`${label}光标在新字后`, await head() === expected.indexOf('正文') + 2, await head())
         if (!ime) {
           await key('z', MOD)
           check(`${label}一步撤销`, await doc() === source, JSON.stringify(await doc()))
-        } else {
-          await type('后'); await sleep(80)
-          check(`${label}上屏后接着打的字跟在新字后`, await doc() === expected.replace('正文', '正文后'), JSON.stringify(await doc()))
         }
       }
     },
