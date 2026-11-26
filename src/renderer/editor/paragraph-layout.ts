@@ -22,6 +22,8 @@ interface Layout {
   blocks: Block[]
   protected: { from: number; to: number }[]
   cursorRanges: { from: number; to: number }[]
+  // 容器内部单块排版时，这一块自己的范围（顶层块在 blocks 里）。
+  own?: Block
 }
 
 class Separator extends WidgetType {
@@ -36,15 +38,23 @@ const separatorWidget = new Separator()
 
 // 复杂块有自己的内边距和 widget，不能用通用行 padding 覆盖。
 class BlockSpace extends WidgetType {
-  constructor(readonly heading: number) { super() }
-  eq(other: BlockSpace): boolean { return other.heading === this.heading }
+  constructor(readonly heading: number, readonly quoted = false) { super() }
+  eq(other: BlockSpace): boolean { return other.heading === this.heading && other.quoted === this.quoted }
   toDOM(): HTMLElement {
     const space = document.createElement('div')
+    // 引用里的留白带着引用竖线和底色，否则竖线在块之间断开。
     space.className = 'cm-md-block-space' + (this.heading ? ` cm-md-after-heading${this.heading}` : '')
+      + (this.quoted ? ' cm-md-blockquote' : '')
     space.setAttribute('aria-hidden', 'true')
     return space
   }
 }
+
+/** 内部可以再分块的容器，以及它们里面不算块的标记节点。 */
+const CONTAINERS = new Set(['Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
+const CONTAINER_MARKS = new Set(['QuoteMark', 'ListMark'])
+/** 自带底色或外框的块：留白画成单独的块，不能用行内边距挤进它们的第一行。 */
+const SPACED_BLOCKS = new Set(['Table', 'FencedCode', 'CodeBlock', 'HTMLBlock'])
 
 interface Protection {
   text: string
@@ -118,16 +128,28 @@ function hasBlockWrapper(state: EditorState, pos: number): boolean {
   })
 }
 
+/** 增量更新时单独排容器里的一块：nodes 只有这一块，previous 是同一容器里的上一块。 */
+interface Scope {
+  container: SyntaxNode
+  quoted: boolean
+  leading: boolean
+  // 引用末尾的空 `>` 行，此时 nodes 为空。
+  close?: boolean
+}
+
 interface LayoutOptions {
   nodes?: SyntaxNode[]
   previous?: Block | null
   tail?: boolean
   protection?: Protection
   empty?: boolean
+  // 不展开容器内部：增量更新把容器里的块拆成各自的部分。
+  flat?: boolean
+  scope?: Scope
 }
 
 function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
-  const { nodes, tail = true, protection: protectedRanges = protection(state), empty = true } = options
+  const { nodes, tail = true, protection: protectedRanges = protection(state), empty = true, flat = false, scope } = options
   let previous = options.previous ?? null
   const { front, math } = protectedRanges
   const decorations: { from: number; to: number; value: Decoration }[] = []
@@ -148,8 +170,75 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
       line += width
     }
   }
+  // 引用、列表内部的块之间和顶层一样只靠排版分隔：空行（引用里是只剩 `>` 的行）不再画成
+  // 一整行可点的空行。紧挨着的块（紧凑列表、段落接子列表）不加间距，和源码的松紧一致。
+  const step = (container: SyntaxNode, quoted: boolean, child: SyntaxNode, last: Block | null, leading: boolean): Block => {
+    const inQuote = quoted || container.name === 'Blockquote'
+    const block = layoutBlock(state, child)
+    const first = state.doc.lineAt(block.from).number
+    // 引用开头的空 `>` 行和文首空行一样：两两收起，留一行可输入的空段。
+    if (leading && container.name === 'Blockquote') {
+      const start = state.doc.lineAt(container.from)
+      if (first > start.number && /^(?:[ \t>]*\n)*$/.test(state.doc.sliceString(start.from, block.from))) {
+        separator(start.number, first)
+        reach(first)
+      }
+    }
+    const end = last ? state.doc.lineAt(last.to).number : 0
+    if (last && first - end > 1 && /^\n(?:[ \t>]*\n)*$/.test(state.doc.sliceString(last.to, block.from))) {
+      const emptyParagraph = first - end - 1 >= 3
+      separator(end, first)
+      reach(first)
+      if (SPACED_BLOCKS.has(child.name)) {
+        decorations.push({
+          from: block.from, to: block.from,
+          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
+        })
+      } else {
+        const classes = ['cm-md-flow-paragraph', !emptyParagraph && last.heading ? `cm-md-after-heading${last.heading}` : ''].filter(Boolean).join(' ')
+        decorations.push({ from: block.from, to: block.from, value: Decoration.line({ class: classes }) })
+      }
+    }
+    return block
+  }
+  // 引用末尾的空 `>` 行和文末一样：只留最后一行可输入的空段，回车新起的一段才看得见。
+  const close = (container: SyntaxNode, last: Block): void => {
+    if (container.name !== 'Blockquote') return
+    const end = state.doc.lineAt(last.to).number, close = quoteEnd(state, container)
+    if (close - end >= 2) separator(end, close)
+  }
+  const inner = (container: SyntaxNode, quoted: boolean): void => {
+    let last: Block | null = null
+    let leading = true
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (CONTAINER_MARKS.has(child.name) || blankQuote(child)) continue
+      if (math.some(range => child!.from < range.to && child!.to > range.from)) {
+        last = null
+        leading = false
+        continue
+      }
+      const block = step(container, quoted, child, last, leading)
+      leading = false
+      if (CONTAINERS.has(child.name)) inner(child, quoted || container.name === 'Blockquote')
+      last = block
+    }
+    if (last) close(container, last)
+  }
+  // 越过块间分隔后，下一行开头被藏起来的引用标记、缩进也算进同一段导航区间，
+  // 光标不会停在 `>` 前面，打的字也就不会跑出引用、列表。
+  const reach = (lineNumber: number): void => {
+    const line = state.doc.line(lineNumber)
+    const gap = gaps.at(-1)
+    const prefix = /^[ \t>]*/.exec(line.text)![0].length
+    if (gap && gap.right === line.from && prefix) gap.right = line.from + prefix
+  }
   const blocks: Block[] = []
-  const children = nodes ?? topBlocks(state)
+  let own: Block | undefined
+  if (scope) {
+    if (scope.close) close(scope.container, previous!)
+    else own = step(scope.container, scope.quoted, nodes![0], previous, scope.leading)
+  }
+  const children = scope ? [] : nodes ?? topBlocks(state)
   for (const node of children) {
     // 属性区不参与正文排版；块公式可能横跨多个 Paragraph 节点，不能拆它内部的空行。
     if ((front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
@@ -188,15 +277,17 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
         value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : previous!.heading), block: node.name !== 'Table' || hasBlockWrapper(state, node.from), side: -1 }),
       })
     }
+    if (CONTAINERS.has(node.name) && !flat) inner(node, false)
     previous = block
   }
   // 文末保留可输入的空段落。一次 Enter 插入两个换行，屏幕上只新增一段。
-  if (tail && previous) {
+  if (!scope && tail && previous) {
     const tail = state.doc.sliceString(previous.to)
-    if (/^\n{2,}$/.test(tail)) {
+    // 空行里可以有空格、制表符：列表项续段里回车新起的一段，光标那行带着缩进。
+    if (/^(?:\n[ \t]*){2,}$/.test(tail)) {
       separator(state.doc.lineAt(previous.to).number, state.doc.lines)
     }
-  } else if (tail && empty && blocks.length === 0 && /^\n+$/.test(protectedRanges.text)) {
+  } else if (!scope && tail && empty && blocks.length === 0 && /^\n+$/.test(protectedRanges.text)) {
     separator(1, state.doc.lines)
   }
   // 标题的隐藏 # 与前面的分隔组成同一段导航区间，右移后打字直接落在标题文字。
@@ -213,18 +304,52 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   return {
     decorations: Decoration.set(decorations.map(item => item.value.range(item.from, item.to)), true),
     atomic: Decoration.set(cursorRanges.map(range => Decoration.replace({}).range(range.from, range.to)), true),
-    gaps, blocks, protected: nodes ? [] : [...(front ? [front] : []), ...math], cursorRanges,
+    gaps, blocks, protected: nodes ? [] : [...(front ? [front] : []), ...math], cursorRanges, own,
   }
+}
+
+/** 只有 `>` 的嵌套引用：和只剩标记的行一样算空行，不当成一块。 */
+function blankQuote(node: SyntaxNode): boolean {
+  if (node.name !== 'Blockquote') return false
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name !== 'QuoteMark' && !blankQuote(child)) return false
+  }
+  return true
+}
+
+/** 空行：引用里只剩标记的行也算。 */
+const blankText = (text: string) => /^[ \t>]*$/.test(text)
+
+/**
+ * 引用的最后一行。Lezer 的引用停在最后一段正文，后面只有 `>` 的行（回车新起的空段）仍属于它；
+ * 嵌套引用只认至少有同样层数 `>` 的行，少一层的归外层。
+ */
+function quoteEnd(state: EditorState, node: SyntaxNode): number {
+  let depth = 0
+  for (let parent: SyntaxNode | null = node; parent; parent = parent.parent) if (parent.name === 'Blockquote') depth++
+  let end = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
+  while (end < state.doc.lines) {
+    const text = state.doc.line(end + 1).text
+    if (!/^[ \t]*(?:>[ \t]*)+$/.test(text) || (text.match(/>/g)?.length ?? 0) < depth) break
+    end++
+  }
+  return end
 }
 
 function layoutBlock(state: EditorState, node: SyntaxNode): Block {
   const first = state.doc.lineAt(node.from)
   const heading = /^ATXHeading([1-6])$/.exec(node.name)
   const marker = heading ? /^ {0,3}#{1,6}[ \t]+/.exec(first.text) : null
+  // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
+  let last = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
+  if (node.name === 'Blockquote') last = quoteEnd(state, node)
+  // 松散列表的项会把后面的分隔空行包进来，块终点按最后一行有字的行算。
+  else if (/^(?:BulletList|OrderedList|ListItem)$/.test(node.name)) {
+    while (last > first.number && blankText(state.doc.line(last).text)) last--
+  }
   return {
     from: first.from,
-    // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
-    to: state.doc.lineAt(Math.max(node.from, node.to - 1)).to,
+    to: state.doc.line(last).to,
     contentFrom: first.from + (marker?.[0].length ?? 0),
     heading: heading ? Number(heading[1]) : 0,
     prose: node.name === 'Paragraph' || !!heading || plainList(state, node),
@@ -256,11 +381,18 @@ interface LayoutPart {
   from: number
   to: number
   name: string
+  // 所在容器（顶层为 -1）：同样边界的块换了容器，排法不同。
+  parent: number
   previous: Block | null
   skipped: boolean
   wrapped: boolean
   leading: boolean
   layout: Layout
+  // 改动碰到这一段就要重排：从上一块结尾到本块结尾后一行。
+  touchFrom: number
+  touchTo: number
+  // 这一份排版里最靠后的位置；整份都在改动之前的不用映射。
+  end: number
 }
 interface IncrementalLayout extends Layout {
   parts: LayoutPart[]
@@ -271,12 +403,26 @@ function mapLayout(layout: Layout, changes: ChangeDesc): Layout {
   const range = <T extends { from: number; to: number }>(item: T): T => ({
     ...item, from: changes.mapPos(item.from, -1), to: changes.mapPos(item.to, 1),
   })
+  // 各部分的装饰只用来认出要换掉的那几个，不需要跟着映射；位置都在部分的 touchFrom 到 end 之间。
   return {
-    decorations: layout.decorations.map(changes), atomic: layout.atomic.map(changes),
+    decorations: layout.decorations, atomic: layout.atomic,
     gaps: layout.gaps.map(item => ({ ...range(item), right: changes.mapPos(item.right, 1) })),
     blocks: layout.blocks.map(item => ({ ...range(item), contentFrom: changes.mapPos(item.contentFrom, -1) })),
     protected: layout.protected.map(range), cursorRanges: layout.cursorRanges.map(range),
+    own: layout.own && mapBlock(layout.own, changes),
   }
+}
+
+function mapBlock(block: Block, changes: ChangeDesc): Block {
+  return { ...block, from: changes.mapPos(block.from, -1), to: changes.mapPos(block.to, 1), contentFrom: changes.mapPos(block.contentFrom, -1) }
+}
+
+function layoutEnd(layout: Layout, to: number): number {
+  let end = Math.max(to, layout.blocks.at(-1)?.to ?? to)
+  for (const gap of layout.gaps) end = Math.max(end, gap.to, gap.right)
+  for (const range of layout.cursorRanges) end = Math.max(end, range.to)
+  for (const range of layout.protected) end = Math.max(end, range.to)
+  return end
 }
 
 function sameBlock(a: Block | null, b: Block | null): boolean {
@@ -288,46 +434,82 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
   const nodes = topBlocks(state)
   const protectedRanges = protection(state, nodes, value, changes)
   const { front, math } = protectedRanges
-  const mappedParts = value?.parts.map((part, index) => {
-    const mapped = changes && !changes.empty ? {
-      ...part, from: changes.mapPos(part.from, -1), to: changes.mapPos(part.to, 1),
-      previous: part.previous ? { ...part.previous, from: changes.mapPos(part.previous.from, -1),
-        to: changes.mapPos(part.previous.to, 1), contentFrom: changes.mapPos(part.previous.contentFrom, -1) } : null,
-      layout: mapLayout(part.layout, changes),
+  const edited = !!changes && !changes.empty
+  let changedFrom = state.doc.length + 1
+  if (edited) changes.iterChangedRanges(from => { changedFrom = Math.min(changedFrom, from) })
+  const mappedParts = value?.parts.map(part => {
+    const mapped = edited && part.end >= changedFrom ? {
+      ...part, from: changes.mapPos(part.from, -1), to: changes.mapPos(part.to, 1), parent: part.parent < 0 ? -1 : changes.mapPos(part.parent, -1),
+      previous: part.previous && mapBlock(part.previous, changes), layout: mapLayout(part.layout, changes),
+      touchFrom: changes.mapPos(part.touchFrom, -1), touchTo: changes.mapPos(part.touchTo, 1), end: changes.mapPos(part.end, 1),
     } : part
     return { part: mapped, original: part.layout,
-      touched: changes?.touchesRange(part.previous?.to ?? (index === 0 ? 0 : part.from),
-        part.layout.blocks[0]?.contentFrom ?? part.to) }
+      touched: edited && part.touchTo >= changedFrom && changes.touchesRange(part.touchFrom, part.touchTo) }
   }) ?? []
-  const old = new Map(mappedParts.map(item => [`${item.part.from}:${item.part.to}:${item.part.name}`, item]))
+  const keyOf = (from: number, to: number, name: string, parent: number) => `${from}:${to}:${name}:${parent}`
+  const old = new Map(mappedParts.map(({ part }, index) => [keyOf(part.from, part.to, part.name, part.parent), mappedParts[index]]))
   const parts: LayoutPart[] = []
   const retained = new Set<Layout>()
   const rebuilt: Layout[] = []
   let previous: Block | null = null
   let hasBlocks = false
-  const add = (from: number, to: number, name: string, nodes: SyntaxNode[], skipped: boolean): void => {
-    const found = old.get(`${from}:${to}:${name}`)
+  // 一个部分：顶层块、容器里的一块，或引用末尾的空 `>` 行。块边界、所在容器、上一块都没变，
+  // 改动也没碰到它，就原样沿用；否则只重排这一块。
+  const add = (from: number, to: number, name: string, parent: number, last: Block | null, leading: boolean,
+    skipped: boolean, options: LayoutOptions, touchFrom: number): Layout => {
+    const found = old.get(keyOf(from, to, name, parent))
     const part = found?.part
     const wrapped = name === 'Table' && hasBlockWrapper(state, from)
-    const layout = part && !found.touched && part.skipped === skipped && part.wrapped === wrapped && part.leading === (parts.length === 0) && sameBlock(part.previous, previous)
-      && sameBlock(part.layout.blocks[0] ?? null, nodes.length && !skipped ? layoutBlock(state, nodes[0]) : null)
-      && !!value?.protection.front === !!front
-      ? part.layout : buildLayout(state, { nodes, previous, tail: name === '', protection: protectedRanges, empty: !hasBlocks })
-    if (layout === part?.layout) retained.add(layout)
+    const layout = part && !found.touched && part.skipped === skipped && part.wrapped === wrapped && part.leading === leading
+      && sameBlock(part.previous, last) && !!value?.protection.front === !!front
+      ? part.layout : buildLayout(state, { ...options, previous: last, protection: protectedRanges })
+    const kept = layout === part?.layout
+    if (kept) retained.add(layout)
     else rebuilt.push(layout)
-    parts.push({ from, to, name, previous, skipped, wrapped, leading: parts.length === 0, layout })
-    hasBlocks ||= layout.blocks.length > 0
-    previous = layout.blocks.at(-1) ?? (skipped ? null : previous)
+    const head = layout.own ?? layout.blocks[0]
+    const touchTo = head ? Math.min(state.doc.length, Math.max(head.contentFrom, head.to + 1)) : to
+    parts.push({ from, to, name, parent, previous: last, skipped, wrapped, leading, layout, touchFrom, touchTo,
+      end: kept ? part.end : Math.max(touchTo, layoutEnd(layout, to)) })
+    return layout
   }
-  // 只比较顶层块边界；行内语法变化不影响段距，后台解析新增的块照常进入这里。
-  for (const node of nodes) {
+  // 容器里的块各自成一部分，顺序和全量排版一致；在长列表、长引用里打字只重排碰到的几块。
+  const visit = (container: SyntaxNode, block: Block, quoted: boolean): void => {
+    const start = state.doc.lineAt(container.from).from
+    let last: Block | null = null
+    let leading = true
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (CONTAINER_MARKS.has(child.name) || blankQuote(child)) continue
+      if (math.some(range => child!.from < range.to && child!.to > range.from)) {
+        last = null
+        leading = false
+        continue
+      }
+      const scope = { container, quoted, leading }
+      const layout = add(child.from, child.to, child.name, container.from, last, leading, false,
+        { nodes: [child], scope }, last?.to ?? (leading ? start : child.from))
+      leading = false
+      last = layout.own!
+      if (CONTAINERS.has(child.name)) visit(child, last, quoted || container.name === 'Blockquote')
+    }
+    if (last && container.name === 'Blockquote') {
+      add(container.from, block.to, '>', container.from, last, false, false, { scope: { container, quoted, leading: false, close: true } }, last.to)
+    }
+  }
+  // 只比较块边界；行内语法变化不影响段距，后台解析新增的块照常进入这里。
+  for (const [index, node] of nodes.entries()) {
     const skipped = !!(front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
       || node.name === 'LinkReference'
-    add(node.from, node.to, node.name, [node], skipped)
+    const layout = add(node.from, node.to, node.name, -1, previous, parts.length === 0, skipped,
+      { nodes: [node], tail: false, empty: !hasBlocks, flat: true }, previous?.to ?? (index === 0 ? 0 : node.from))
+    hasBlocks ||= layout.blocks.length > 0
+    const block = layout.blocks.at(-1)
+    if (block && CONTAINERS.has(node.name)) visit(node, block, false)
+    previous = block ?? (skipped ? null : previous)
   }
-  add(state.doc.length, state.doc.length, '', [], false)
+  add(state.doc.length, state.doc.length, '', -1, previous, parts.length === 0, false,
+    { nodes: [], tail: true, empty: !hasBlocks }, previous?.to ?? (parts.length === 0 ? 0 : state.doc.length))
   const layouts = parts.map(part => part.layout)
-  const removed = mappedParts.filter(item => !retained.has(item.part.layout)).map(item => item.original)
+  const removed = mappedParts.filter(item => !retained.has(item.part.layout))
   const update = (key: 'decorations' | 'atomic'): DecorationSet => {
     const add: Range<Decoration>[] = []
     for (const layout of rebuilt) {
@@ -337,12 +519,11 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
     const mapped = changes ? value[key].map(changes) : value[key]
     const discard = new Set<Decoration>()
     let from = state.doc.length, to = 0
-    for (const layout of removed) {
-      for (let cursor = layout[key].iter(); cursor.value; cursor.next()) {
-        discard.add(cursor.value)
-        from = Math.min(from, changes ? changes.mapPos(cursor.from, -1) : cursor.from)
-        to = Math.max(to, changes ? changes.mapPos(cursor.to, 1) : cursor.to)
-      }
+    for (const { part, original } of removed) {
+      if (original[key].size === 0) continue
+      for (let cursor = original[key].iter(); cursor.value; cursor.next()) discard.add(cursor.value)
+      from = Math.min(from, part.touchFrom, part.from)
+      to = Math.max(to, part.end)
     }
     return !discard.size && !add.length ? mapped : mapped.update({
       filterFrom: from, filterTo: Math.max(from, to), filter: (_from, _to, deco) => !discard.has(deco), add, sort: true,
@@ -458,6 +639,23 @@ function headingBackspace(view: EditorView): boolean {
   return true
 }
 
+/**
+ * 段首退格：光标停在隐藏分隔的末端时，整段分隔连同下一行被藏起来的 `>`、缩进一起删掉，和上一段合并。
+ * 引用里不能交给 Markdown 的默认退格：它先删 `> `，把这一段踢出引用。
+ */
+function separatorBackspace(view: EditorView): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (view.composing || state.readOnly || !range.empty || state.selection.ranges.length !== 1) return false
+  const gap = state.field(paragraphLayoutField).gaps.find(gap => gap.right === range.head)
+  if (!gap || !/^\n[ \t>\n]*$/.test(state.doc.sliceString(gap.from, gap.right))) return false
+  view.dispatch({
+    changes: { from: gap.from, to: gap.right },
+    selection: { anchor: gap.from }, userEvent: 'delete.backward', scrollIntoView: true,
+  })
+  return true
+}
+
 function joinHeadingForward(view: EditorView): boolean {
   const { state } = view
   const range = state.selection.main
@@ -547,6 +745,7 @@ export const paragraphLayout: Extension = [
   Prec.high(keymap.of([
     { key: 'Enter', run: newParagraph },
     { key: 'Backspace', run: headingBackspace },
+    { key: 'Backspace', run: separatorBackspace },
     { key: 'Delete', run: joinHeadingForward },
     { key: 'ArrowDown', run: view => moveLine(view, true) },
     { key: 'ArrowUp', run: view => moveLine(view, false) },

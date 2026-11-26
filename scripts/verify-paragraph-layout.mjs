@@ -70,10 +70,15 @@ const fixtures = [
   '前文\n\n' + fence + 'md\n代码\n\n$$\n' + fence + '\n\n> 引用\n>\n> 下行\n\n- 列表\n\n- 另一项\n\n后文',
   '## 标题\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | `$x$` |\n\n<div>HTML</div>\n\n[x]: /url\n\n末段\n',
   '说明\n\n-\t\n\n1.\t\n\n-\n\n- 真列表\n\n-\tx\n  - 子项\n\n末段',
+  // 引用、列表内部的分隔：两段之间、三个空行起的空段、引用开头和末尾的空 `>`、嵌套与表格。
+  '> 甲\n>\n> 乙\n>\n>\n>\n> 丙\n>\n> \n\n后文',
+  '> \n>\n> 首段\n\n- 甲\n\n  乙\n\n- 丙\n\n  - 子\n\n  - 子二\n',
+  '> - 甲\n>\n>   乙\n>\n> > 内\n> >\n> > 内二\n>\n> 末\n',
+  '> | A | B |\n> |---|---|\n> | x | y |\n>\n> 后文\n\n- 项\n\n  | A |\n  |---|\n  | x |\n\n  后\n',
 ]
 let seed = 184
 const random = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n }
-const inserts = ['字', 'x', '\n', '\n\n', ' ', '## ', '$$', '\\[', '\\]', fence, '- ', '> ', '[x]: /url', '|', '\t', '😀']
+const inserts = ['字', 'x', '\n', '\n\n', ' ', '## ', '$$', '\\[', '\\]', fence, '- ', '> ', '[x]: /url', '|', '\t', '😀', '\n>', '\n> ', '>']
 for (const [index, fixture] of fixtures.entries()) {
   let state = EditorState.create({ doc: fixture, extensions: [language, paragraphLayoutField] })
   equivalent(state, '初始 ' + index)
@@ -89,6 +94,43 @@ for (const [index, fixture] of fixtures.entries()) {
     }
   }
   check('增量与全量对拍：编辑序列 ' + index, true)
+}
+// 引用、列表的边界最容易漏算增量：在小文档的每个位置插入或删除一个字，增量结果都要和全量一致。
+for (const fixture of ['> 甲\n', '> 甲\n>\n> ', '> 甲\n>\n> 乙\n\n后', '- 甲\n\n  乙\n\n- 丙', '> > 内\n>\n> 外']) {
+  for (let pos = 0; pos <= fixture.length; pos++) {
+    for (const edit of ['>', '\n>', '\n> ', '\n', ' ', 'x', '']) {
+      if (!edit && pos === fixture.length) continue
+      const base = EditorState.create({ doc: fixture, extensions: [language, paragraphLayoutField] })
+      const next = base.update({ changes: edit ? { from: pos, insert: edit } : { from: pos, to: pos + 1 }, filter: false }).state
+      equivalent(next, `容器边界 ${JSON.stringify(fixture)} @${pos} ${JSON.stringify(edit)}`)
+    }
+  }
+}
+check('容器边界逐位编辑与全量对拍', true)
+{
+  // 容器内部的块和顶层段落走同一套增量排版：在长列表、长引用里打字只重排碰到的几块。
+  // 只量排版：同一串按键各跑一遍不带排版的，扣掉解析。取三次里最小的，避开机器抖动。
+  const perKey = (doc, layout) => {
+    let best = Infinity
+    for (let round = 0; round < 3; round++) {
+      let long = EditorState.create({ doc, extensions: layout ? [language, paragraphLayoutField] : [language] })
+      ensureSyntaxTree(long, long.doc.length, 10000)
+      long = long.update({}).state
+      for (let i = 0; i < 5; i++) long = long.update({ changes: { from: 4 + i, insert: '字' } }).state
+      const started = performance.now()
+      for (let i = 0; i < 40; i++) long = long.update({ changes: { from: 10 + i, insert: '字' } }).state
+      best = Math.min(best, (performance.now() - started) / 40)
+    }
+    return best
+  }
+  const layoutCost = doc => Math.max(0, perKey(doc, true) - perKey(doc, false))
+  const plain = layoutCost(Array.from({ length: 6000 }, (_, i) => `第 ${i} 段`).join('\n\n'))
+  const list = layoutCost(Array.from({ length: 3000 }, (_, i) => `- 第 ${i} 项\n\n  续段 ${i}`).join('\n\n'))
+  const quote = layoutCost(Array.from({ length: 6000 }, (_, i) => `> 第 ${i} 段`).join('\n>\n'))
+  console.log(`六千块每键排版（不含解析）：正文 ${plain.toFixed(2)}ms，松散列表 ${list.toFixed(2)}ms，引用 ${quote.toFixed(2)}ms`)
+  // 松散列表每项多一层 ListItem，部分数是正文的一倍半；整份重排时是正文的十倍以上。
+  check('长松散列表每键排版不超过同样块数正文的 2 倍', list < plain * 2)
+  check('长引用每键排版不超过同样块数正文的 2 倍', quote < plain * 2)
 }
 // 标记后不是空格的「列表」屏幕上是普通文字，按正文处理；只要有一行真画成列表，整块就是列表。
 for (const [doc, prose] of [
@@ -556,6 +598,60 @@ try {
     await reset(doc)
     check('复杂块边界不改原文 ' + block.slice(0, 12), await text(), doc)
     check('复杂块边界有排版间距 ' + block.slice(0, 12), await evaluate("!!v.contentDOM.querySelector('.cm-md-block-space')"))
+  }
+  // 引用、列表内部的块之间和顶层一样只靠排版分隔：分隔行不占一行，下一段有段距；紧凑列表不加。
+  const rowsOf = async doc => { await reset(doc, doc.length); await at(0); await sleep(60); return metrics() }
+  for (const [name, doc, a, b] of [
+    ['引用两段', '> 甲\n>\n> 乙', '甲', '乙'],
+    ['列表项两段', '- 甲\n\n  乙', '甲', '乙'],
+    ['松散列表', '- 甲\n\n- 乙', '甲', '乙'],
+    ['引用里的松散列表', '> - 甲\n>\n> - 乙', '甲', '乙'],
+    ['引用里表格后接段落', '> | A |\n> | --- |\n> | x |\n>\n> 乙', 'x', '乙'],
+  ]) {
+    const rows = await rowsOf(doc)
+    // 表格画成块部件，不在 .cm-line 里，按表格本身的下沿量。
+    const upper = rows.find(row => row.text.includes(a))
+      ?? await evaluate("(()=>{const r=v.contentDOM.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect();return {bottom:r.bottom}})()")
+    const lower = rows.find(row => row.text.includes(b))
+    check(name + '：分隔行不占一行', rows.filter(row => row.blank).length, 0)
+    const space = lower.top - upper.bottom
+    check(`${name}：下一段带段距（${space.toFixed(1)}px）`, space > 4 && space < 20)
+  }
+  {
+    const rows = await rowsOf('- 甲\n- 乙')
+    check('紧凑列表不加段距', Math.abs(rows[1].top - rows[0].bottom) < 1)
+  }
+  check('引用多段导出仍是两段', (await (async () => { await reset('> 甲\n>\n> 乙'); return evaluate('window.__colamdExportDocumentHTML()') })()).includes('<blockquote><p>甲</p><p>乙</p></blockquote>'))
+  // 引用、列表项续段里回车新起一段；空段上回车退出引用。
+  const typeIn = textValue => send('Input.insertText', { text: textValue })
+  for (const [name, doc, caret, keys, expected] of [
+    ['引用中段回车新起一段', '> 甲\n>\n> 乙', 3, 1, '> 甲\n>\n> 新\n>\n> 乙'],
+    ['引用末段回车新起一段', '> 甲', 3, 1, '> 甲\n>\n> 新'],
+    ['引用段中回车拆成两段', '> 甲乙', 3, 1, '> 甲\n>\n> 新乙'],
+    ['引用空段回车退出引用', '> 甲', 3, 2, '> 甲\n\n新'],
+    ['引用中间空段回车拆开引用', '> 甲\n>\n> 乙', 3, 2, '> 甲\n\n新\n\n> 乙'],
+    ['列表项续段回车新起一段', '- 甲\n\n  乙', 8, 1, '- 甲\n\n  乙\n\n  新'],
+  ]) {
+    await reset(doc, caret)
+    for (let i = 0; i < keys; i++) await key('Enter')
+    // 段中回车是把后半段带到新段，光标所在行有字，不会有空段。
+    const rows = await metrics(), split = doc.slice(caret).trim() !== '' && !doc.slice(caret).startsWith('\n')
+    check(name + (split ? '：拆开后没有空行' : '：回车后空段看得见且只有一行'), rows.filter(row => row.blank).length, split ? 0 : 1)
+    await typeIn('新')
+    check(name, await text(), expected)
+  }
+  // 越过引用、列表里的分隔，光标落在被藏起来的标记后面；段首退格合并两段，不把字踢出引用。
+  for (const [name, doc, caret, keyName, expected] of [
+    ['引用里右键越过分隔', '> 甲\n>\n> 乙', 3, 'ArrowRight', '> 甲\n>\n> 新乙'],
+    ['引用里下键越过分隔', '> 甲\n>\n> 乙', 3, 'ArrowDown', '> 甲\n>\n> 乙新'],
+    ['列表项里右键越过分隔', '- 甲\n\n  乙', 3, 'ArrowRight', '- 甲\n\n  新乙'],
+    ['引用里表格后右键越过分隔', '> | A |\n> | --- |\n> | x |\n>\n> 乙', 23, 'ArrowRight', '> | A |\n> | --- |\n> | x |\n>\n> 新乙'],
+    ['引用里段首退格合并两段', '> 甲\n>\n> 乙', 8, 'Backspace', '> 甲新乙'],
+  ]) {
+    await reset(doc, caret)
+    await key(keyName)
+    await typeIn('新')
+    check(name, await text(), expected)
   }
   await reset(spacingDoc)
   await evaluate("v.contentDOM.style.setProperty('--editor-font-size','24px')")

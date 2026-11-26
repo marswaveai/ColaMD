@@ -146,21 +146,15 @@ try {
 
         const line=await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')
         check(`${prefix?'引用':'普通'}${direction} 跨过分隔行`,line===(direction==='ArrowUp'?1:7))
-        // #184 合入后普通块间的分隔空行被隐藏且鼠标不停留；引用内的 `>` 分隔行仍可直接点中。
+        // #184 起块间的分隔空行被隐藏且鼠标不停留，引用里的 `>` 分隔行也一样。
         // 两种情况都要独立验证直接输入与中文组字的表格写入保护。
         const sepLine = direction === 'ArrowUp' ? 2 : 6
-        if (prefix) {
-          const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return {x:b.left+1,y:(b.top+b.bottom)/2}})()`)
+        const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return b ? {x:b.left+1,y:(b.top+b.bottom)/2} : null})()`)
+        if (point) {
           for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
-          check('鼠标仍可落在引用相邻分隔行',await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')===sepLine)
-        } else {
-          const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return b ? {x:b.left+1,y:(b.top+b.bottom)/2} : null})()`)
-          if (point) {
-            for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
-          }
-          check('隐藏分隔空行鼠标不停留（#184）',!point || await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')!==sepLine)
-          await evaluate(`(()=>{const l=v.state.doc.line(${sepLine});v.dispatch({selection:{anchor:l.to}})})()`)
         }
+        check(`${prefix?'引用':'普通'}隐藏分隔空行鼠标不停留`,!point || await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')!==sepLine)
+        await evaluate(`(()=>{const l=v.state.doc.line(${sepLine});v.dispatch({selection:{anchor:l.to}})})()`)
         await type('正文')
         check('分隔行首次输入仍保留原表格',await evaluate(`v.contentDOM.querySelectorAll('.cm-md-table-row').length===2 && v.state.doc.toString().includes('正文')`),await doc())
         await key('z',MOD)
@@ -1117,7 +1111,9 @@ try {
   check('引用正文前后的表格仍导出为表格', await evaluate(`(() => { const root = document.createElement('div'); root.innerHTML = window.__colamdExportDocumentHTML(); return !!root.querySelector('blockquote table') })()`), await exportHTML())
   check('引用竖线在表格上下不断开', await evaluate(`(() => {
     const table = document.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect()
-    const lines = [...document.querySelectorAll('.cm-content > .cm-line.cm-md-blockquote')].map(line => line.getBoundingClientRect())
+    // 引用里的块间留白带着引用竖线，也算引用的一段。
+    const lines = [...document.querySelectorAll('.cm-content > .cm-line.cm-md-blockquote, .cm-content .cm-md-block-space.cm-md-blockquote')].map(line => line.getBoundingClientRect())
+      .sort((a, b) => a.top - b.top)
     const above = lines.filter(line => line.bottom <= table.top + 1).at(-1)
     const below = lines.find(line => line.top >= table.bottom - 1)
     return Math.abs(table.top - above.bottom) < 1 && Math.abs(below.top - table.bottom) < 1
