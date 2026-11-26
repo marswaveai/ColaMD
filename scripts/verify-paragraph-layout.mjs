@@ -630,6 +630,8 @@ try {
     ['引用段中回车拆成两段', '> 甲乙', 3, 1, '> 甲\n>\n> 新乙'],
     ['引用空段回车退出引用', '> 甲', 3, 2, '> 甲\n\n新'],
     ['引用中间空段回车拆开引用', '> 甲\n>\n> 乙', 3, 2, '> 甲\n\n新\n\n> 乙'],
+    ['紧接下一项的续段一次回车新起空段', '- 甲\n\n  续段\n- 乙', 9, 1, '- 甲\n\n  续段\n\n  新\n- 乙'],
+    ['紧接下一项的续行一次回车新起空段', '- 甲\n  续行\n- 乙', 8, 1, '- 甲\n  续行\n\n  新\n- 乙'],
     ['列表项续段回车新起一段', '- 甲\n\n  乙', 8, 1, '- 甲\n\n  乙\n\n  新'],
   ]) {
     await reset(doc, caret)
@@ -639,6 +641,39 @@ try {
     check(name + (split ? '：拆开后没有空行' : '：回车后空段看得见且只有一行'), rows.filter(row => row.blank).length, split ? 0 : 1)
     await typeIn('新')
     check(name, await text(), expected)
+  }
+  {
+    const clickAt = async pos => {
+      const point = await evaluate(`(() => {
+        const rect = v.coordsAtPos(${pos}, 1)
+        return { x: v.contentDOM.getBoundingClientRect().left + 2, y: (rect.top + rect.bottom) / 2 }
+      })()`)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      }
+    }
+    await reset('1. 测试\n2. \n\n8. 下一项')
+    await clickAt(9)
+    check('点击空列表项的序号一行可以放光标', await head(), 9)
+    await key('Enter')
+    check('空项回车退出后光标在可输入空段', await head(), 7)
+    await key('ArrowUp')
+    await key('ArrowDown')
+    check('上下键能往返退出列表留下的空段', await head(), 7)
+    await key('ArrowDown')
+    await clickAt(7)
+    check('从下一列表点击空段左缘回到空段', await head(), 7)
+    await key('Enter')
+    check('退出列表留下的空段按一次回车再新起一段', (await metrics()).filter(row => row.blank).length, 2)
+
+    await reset('- 甲\n\n  续段\n- 乙', 9)
+    await key('Enter')
+    await key('ArrowUp')
+    await key('ArrowDown')
+    check('列表里新起的空续段可用方向键回到', await head(), 13)
+    await key('ArrowDown')
+    await clickAt(13)
+    check('列表里带缩进的空续段左侧可点中', await head(), 13)
   }
   // 回车新起的空段按打字后的正文段来排：打字前后段距一样，不跳；退格撤掉空段回到原文，不把引用拆开。
   for (const [name, doc, caret] of [['正文', '甲\n\n乙', 1], ['引用', '> 甲\n>\n> 乙', 3], ['列表项续段', '- 丙\n\n  甲\n\n  乙', 8]]) {

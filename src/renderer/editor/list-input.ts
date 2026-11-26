@@ -36,17 +36,12 @@ import { hiddenRangeAt } from './paragraph-layout'
 const BULLET_INDENT_STR = ' '.repeat(BULLET_INDENT)
 const QUOTE_BLANK_RE = /^[ \t]*(?:>[ \t]*)+$/
 
-/** 这一行是列表项里第二段起的正文（不是项首那段，也不是子列表）。 */
-function continuationParagraph(state: EditorState, pos: number): boolean {
-  const line = state.doc.lineAt(pos)
-  const at = line.from + /^[ \t]*/.exec(line.text)![0].length
-  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(at, 1); node; node = node.parent) {
-    if (node.name !== 'Paragraph') continue
+/** 续行和续段都沿用所在列表项的缩进。 */
+function continuationParagraph(state: EditorState, line: Line, body: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(body, 1); node; node = node.parent) {
+    if (node.name !== 'Paragraph' && node.name !== 'Task') continue
     const item = node.parent
-    if (item?.name !== 'ListItem') return false
-    let first = item.firstChild
-    while (first && first.name === 'ListMark') first = first.nextSibling
-    return first?.from !== node.from
+    return item?.name === 'ListItem' && item.from < line.from
   }
   return false
 }
@@ -160,8 +155,9 @@ function handleEnter(view: EditorView): boolean {
   // 新段落带上同样的引用前缀与缩进。段落排版把分隔收成段距（见 paragraph-layout）。
   if (!startParsed) {
     const quotePrefix = QUOTE_PREFIX_RE.exec(startLine.text)?.[0] ?? ''
-    const indent = quotePrefix || continuationParagraph(state, startLine.from)
-      ? /^[ \t]*/.exec(startLine.text.slice(quotePrefix.length))![0] : ''
+    const lead = /^[ \t]*/.exec(startLine.text.slice(quotePrefix.length))![0]
+    const indent = quotePrefix || continuationParagraph(state, startLine, startLine.from + quotePrefix.length + lead.length)
+      ? lead : ''
     if (!quotePrefix && !indent) return false
     const prefix = quotePrefix + indent
     const insert = `\n${prefix.replace(/[ \t]+$/, '')}\n${prefix}`

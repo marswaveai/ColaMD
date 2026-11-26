@@ -173,7 +173,10 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
     }
     while (line < toLine) {
       const remaining = toLine - line
-      const width = remaining === 1 ? 1 : remaining % 2 === 1 && line === fromLine ? 3 : 2
+      // Enter 留下带容器缩进的空段。它后面即使紧接列表项，也得保留本行。
+      const editingBlank = remaining === 3 && line === fromLine
+        && /[ \t]$/.test(state.doc.line(line + 2).text) && blankText(state.doc.line(line + 2).text)
+      const width = remaining === 1 ? 1 : remaining % 2 === 1 && line === fromLine && !editingBlank ? 3 : 2
       const from = state.doc.line(line).to
       const to = state.doc.line(line + width - 1).to
       line += width
@@ -619,6 +622,15 @@ function prosePosition(state: EditorState, pos: number): boolean {
   const block = blocks.find(item => pos >= item.from && pos <= item.to)
   if (block) return block.prose && !emptyListLine(state, pos)
   if (state.doc.lineAt(pos).text.trim() !== '') return false
+  // 退出列表留下的可编辑空段也按正文换段。
+  const blank = state.doc.lineAt(pos)
+  if (blank.length === 0) {
+    let visible = false
+    state.field(paragraphLayoutField).decorations.between(blank.from, blank.from, (from, _to, value) => {
+      if (from === blank.from && value.spec.class?.includes('cm-md-flow-paragraph')) visible = true
+    })
+    if (visible) return true
+  }
   // 空行只有在普通正文之间或文末才接管；代码块、列表、引用里的 Enter 沿用已有行为。
   const before = blocks.findLast(item => item.to < pos)
   const after = blocks.find(item => item.from > pos)
@@ -737,19 +749,25 @@ function moveLine(view: EditorView, forward: boolean): boolean {
 const lineEndClick = EditorView.mouseSelectionStyle.of((view, event) => {
   if (event.button !== 0 || event.detail !== 1 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return null
   const start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false)
-  const gap = view.state.field(paragraphLayoutField).gaps.find(item => start.pos > item.from && start.pos <= item.to)
+  const gap = view.state.field(paragraphLayoutField).gaps.find(gap => start.pos > gap.from && start.pos < gap.right)
   if (!gap) return null
-  let { from, to } = gap
+  let { from, to, right } = gap
+  const left = start.pos <= to
+  let anchor = left ? from : right
   return {
     update(update) {
-      if (update.docChanged) [from, to] = [update.changes.mapPos(from, -1), update.changes.mapPos(to, 1)]
+      if (!update.docChanged) return
+      from = update.changes.mapPos(from, -1)
+      to = update.changes.mapPos(to, 1)
+      right = update.changes.mapPos(right, 1)
+      anchor = left ? from : right
     },
     get(current) {
       const { pos } = view.posAndSideAtCoords({ x: current.clientX, y: current.clientY }, false)
-      // 仍在同一处隐藏区间里就是单击；拖出去之后才成为从行尾开始的选区。
-      return EditorSelection.create([pos >= from && pos <= to
-        ? EditorSelection.cursor(from, -1)
-        : EditorSelection.range(from, pos)])
+      const sameLine = anchor === from ? pos >= from && pos <= to : pos > to && pos <= right
+      return EditorSelection.create([sameLine
+        ? EditorSelection.cursor(anchor, anchor === from ? -1 : 1)
+        : EditorSelection.range(anchor, pos)])
     },
   }
 })
