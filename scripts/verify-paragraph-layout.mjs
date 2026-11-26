@@ -640,6 +640,31 @@ try {
     await typeIn('新')
     check(name, await text(), expected)
   }
+  // 回车新起的空段按打字后的正文段来排：打字前后段距一样，不跳；退格撤掉空段回到原文，不把引用拆开。
+  for (const [name, doc, caret] of [['正文', '甲\n\n乙', 1], ['引用', '> 甲\n>\n> 乙', 3], ['列表项续段', '- 甲\n\n  乙', 3]]) {
+    const space = rows => { const i = rows.findIndex(row => row.text.includes('甲')); return rows[i + 1].top - rows[i].bottom }
+    await reset(doc, caret)
+    await key('Enter')
+    const before = space(await metrics())
+    await typeIn('新')
+    const after = space(await metrics())
+    check(`${name}空段打字前后段距一致（${before.toFixed(1)} / ${after.toFixed(1)}px）`, Math.abs(before - after) < 1)
+    await reset(doc, caret)
+    await key('Enter')
+    await key('Backspace')
+    check(`${name}回车后退格回到原文`, await text(), doc)
+    check(`${name}回车后退格光标回到原处`, await evaluate('v.state.selection.main.head'), caret)
+    await key('Backspace')
+    check(`${name}回车后连按退格不拆开容器`, !/(^|\n)>>/.test(await text()) && (await text()).includes(doc.slice(doc.indexOf('\n'))))
+  }
+  {
+    await reset('> 甲\n>\n> 乙', 3)
+    await key('Enter')
+    await key('Enter')
+    check('引用段尾连按两次回车从中间断开引用', await text(), '> 甲\n\n\n\n> 乙')
+    await key('Backspace')
+    check('断开后退格撤掉空段', await text(), '> 甲\n\n> 乙')
+  }
   // 越过引用、列表里的分隔，光标落在被藏起来的标记后面；段首退格合并两段，不把字踢出引用。
   for (const [name, doc, caret, keyName, expected] of [
     ['引用里右键越过分隔', '> 甲\n>\n> 乙', 3, 'ArrowRight', '> 甲\n>\n> 新乙'],

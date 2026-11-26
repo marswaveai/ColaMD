@@ -154,21 +154,38 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   const { front, math } = protectedRanges
   const decorations: { from: number; to: number; value: Decoration }[] = []
   const gaps: Gap[] = []
-  const separator = (fromLine: number, toLine: number): void => {
+  /**
+   * 隐藏 fromLine 与 toLine 之间的分隔空行。留下来看得见的空行是可输入的空段：
+   * 按它打字后会成为的正文段来排（同样的段距，紧跟标题时用标题后的段距），打字前后不跳。
+   * after 为空表示文首、引用开头这类空段打字后成为首段的地方，不加段距；tail 表示 toLine 自己也是空段（文末、引用末尾）。
+   */
+  const separator = (fromLine: number, toLine: number, after?: { heading: number; tail?: boolean }): void => {
     // 每组换行保留最后一个来断行。空段落落在两组之间，输入后左右各有完整分隔。
     // 不能把所有隐藏字符集中放前面，否则在空段打字会得到三行换行 + 一行换行。
     let line = fromLine
+    let first = true
+    const empty = (number: number): void => {
+      if (!after) return
+      const at = state.doc.line(number).from
+      const heading = first && after.heading ? ` cm-md-after-heading${after.heading}` : ''
+      decorations.push({ from: at, to: at, value: Decoration.line({ class: 'cm-md-flow-paragraph' + heading }) })
+      first = false
+    }
     while (line < toLine) {
       const remaining = toLine - line
       const width = remaining === 1 ? 1 : remaining % 2 === 1 && line === fromLine ? 3 : 2
       const from = state.doc.line(line).to
       const to = state.doc.line(line + width - 1).to
+      line += width
       if (to > from) {
-        gaps.push({ from, to, right: to + 1 })
+        // 空段那一行的 `>`、缩进也藏在分隔里：光标停在它们后面，退格就是撤掉这个空段。
+        const next = line < toLine || (after?.tail && line === toLine) ? state.doc.line(line) : null
+        gaps.push({ from, to, right: to + 1 + (next ? /^[ \t>]*/.exec(next.text)![0].length : 0) })
         decorations.push({ from, to, value: Decoration.replace({ widget: separatorWidget }) })
       }
-      line += width
+      if (line < toLine) empty(line)
     }
+    if (after?.tail && toLine > fromLine) empty(toLine)
   }
   // 引用、列表内部的块之间和顶层一样只靠排版分隔：空行（引用里是只剩 `>` 的行）不再画成
   // 一整行可点的空行。紧挨着的块（紧凑列表、段落接子列表）不加间距，和源码的松紧一致。
@@ -187,7 +204,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
     const end = last ? state.doc.lineAt(last.to).number : 0
     if (last && first - end > 1 && /^\n(?:[ \t>]*\n)*$/.test(state.doc.sliceString(last.to, block.from))) {
       const emptyParagraph = first - end - 1 >= 3
-      separator(end, first)
+      separator(end, first, { heading: last.heading })
       reach(first)
       if (SPACED_BLOCKS.has(child.name)) {
         decorations.push({
@@ -205,7 +222,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   const close = (container: SyntaxNode, last: Block): void => {
     if (container.name !== 'Blockquote') return
     const end = state.doc.lineAt(last.to).number, close = quoteEnd(state, container)
-    if (close - end >= 2) separator(end, close)
+    if (close - end >= 2) separator(end, close, { heading: last.heading, tail: true })
   }
   const inner = (container: SyntaxNode, quoted: boolean): void => {
     let last: Block | null = null
@@ -261,7 +278,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
         // 0/1/2 个空行只作分隔，三个起保留可输入空段。
         const blankCount = first.number - state.doc.lineAt(previous.to).number - 1
         emptyParagraph = blankCount >= 3
-        separator(state.doc.lineAt(previous.to).number, first.number)
+        separator(state.doc.lineAt(previous.to).number, first.number, { heading: previous.heading })
       }
     }
     if (block.prose) {
@@ -285,7 +302,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
     const tail = state.doc.sliceString(previous.to)
     // 空行里可以有空格、制表符：列表项续段里回车新起的一段，光标那行带着缩进。
     if (/^(?:\n[ \t]*){2,}$/.test(tail)) {
-      separator(state.doc.lineAt(previous.to).number, state.doc.lines)
+      separator(state.doc.lineAt(previous.to).number, state.doc.lines, { heading: previous.heading, tail: true })
     }
   } else if (!scope && tail && empty && blocks.length === 0 && /^\n+$/.test(protectedRanges.text)) {
     separator(1, state.doc.lines)
