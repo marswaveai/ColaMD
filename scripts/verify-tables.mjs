@@ -208,8 +208,21 @@ try {
         const after = 2 * blanks + 5, expected = blanks >= 3 ? after - 2 : after
         check(`${blanks} 个空行时右键与下键离开表格落到同一行`, right.line === down.line && right.line === expected && right.head === right.from, JSON.stringify({ right, down, expected }))
         const left = await landing('A', 0, 'ArrowLeft'), up = await landing('A', 0, 'ArrowUp')
-        check(`${blanks} 个空行时左键与上键离开表格落到同一行`, left.line === up.line && left.head === left.to && left.head < source.indexOf('| A |'), JSON.stringify({ left, up }))
+        // 向上对称：3 个起停在表格上方露出的空段（第 blanks 行），否则回到前文。
+        const before = blanks >= 3 ? blanks : 1
+        check(`${blanks} 个空行时左键与上键离开表格落到同一行`, left.line === up.line && left.line === before && left.head === left.to, JSON.stringify({ left, up, before }))
         check(`${blanks} 个空行时离开表格不改原文`, await doc() === source, await doc())
+        // 下一块是引用、列表：越过隐藏分隔后落在被藏起来的标记后面，打字仍在引用、列表里。
+        // 3 个起中间先停在露出的空段，上面已经测过。
+        if (blanks <= 2) for (const [mark, name] of [['> ', '引用'], ['- ', '列表']]) {
+          const marked = source.replace('后文', mark + '后文'), at = marked.indexOf('后文')
+          const arrive = async side => { await setDoc(marked); await select('y', 1); await key(side); return head() }
+          // 右键落在标记后；下键保持列，落在同一行、不早于标记。
+          const byRight = await arrive('ArrowRight'), byDown = await arrive('ArrowDown'), end = marked.indexOf('\n', at)
+          check(`${blanks} 个空行后是${name}时右键与下键都落在标记后`, byRight === at && byDown >= at && byDown <= end, JSON.stringify({ byRight, byDown, at }))
+          await arrive('ArrowRight'); await type('正文')
+          check(`${blanks} 个空行后是${name}时离开表格打字留在${name}里`, await doc() === marked.replace('后文', '正文后文'), JSON.stringify(await doc()))
+        }
       }
     },
     async separatorInput() {
@@ -231,10 +244,13 @@ try {
         } else await type('正文')
         const label = `${source.startsWith('>') ? '引用' : '列表'}第${line}行${where === 'from' ? '行首' : '行尾'}${ime ? '组字' : '打字'}`
         check(`${label}新起一段带容器前缀`, await doc() === expected, JSON.stringify(await doc()))
+        check(`${label}光标在新字后`, await head() === expected.indexOf('正文') + 2, await head())
         if (!ime) {
-          check(`${label}光标在新字后`, await head() === expected.indexOf('正文') + 2, await head())
           await key('z', MOD)
           check(`${label}一步撤销`, await doc() === source, JSON.stringify(await doc()))
+        } else {
+          await type('后'); await sleep(80)
+          check(`${label}上屏后接着打的字跟在新字后`, await doc() === expected.replace('正文', '正文后'), JSON.stringify(await doc()))
         }
       }
     },
@@ -267,11 +283,30 @@ try {
       await setDoc(math); await select('$a$', 0, 3)
       await paste('$x\ny$'); await sleep(80)
       check('整选公式粘贴多行公式写成空格', await doc() === math.replace('$a$', '$x y$'), await doc())
+      // 紧贴定界符内侧也算在公式里：不能把换行当空格去判断，`$ ab$` 不是公式。
+      const edge = '| A |\n|---|\n| $ab$ |\n'
+      for (const offset of [1, 3]) {
+        await setDoc(edge); await select('$ab$', offset)
+        await key('Enter', 8)
+        check(`公式定界符内侧 Shift+Enter 不写 <br>（第 ${offset} 位）`, await doc() === edge, await doc())
+      }
+      const blank = '| A | B |\n|---|---|\n| x |   |\n'
+      await setDoc(blank); await clickCell(1, 1)
+      await paste('$x\ny$'); await sleep(120)
+      check('空格子粘贴多行公式写成空格', await doc() === blank.replace('|   |', '| $x y$ |'), await doc())
+      const missing = '| A | B |\n|---|---|\n| x |\n'
+      await setDoc(missing); await clickCell(1, 1)
+      await paste('$x\ny$'); await sleep(120)
+      check('缺省格粘贴多行公式写成空格', await doc() === '| A | B |\n|---|---|\n| x | $x y$ |\n', await doc())
       // 格子里的 `|` 写成 `\|` 才不分格；渲染公式和行内 HTML 前按 GFM 还原，公式仍是单竖线。
       const plain = '| A |\n|---|\n| x |\n'
       await setDoc(plain); await select('x', 1)
       await paste('$a|b$'); await sleep(150)
       check('公式里的竖线写成转义保持一格', await doc() === plain.replace('| x |', '| x$a\\|b$ |'), await doc())
+      // 光标还在公式里时公式露出源码，复制导出走 clean-html 的源码分支，同样要还原成单竖线。
+      await select('$a', 1); await sleep(150)
+      check('光标在格内公式里时露出源码', await evaluate(`!!document.querySelector('.cm-md-table-cell .cm-md-math-source')`))
+      check('光标在格内公式里时导出也是单竖线', (await exportHTML()).includes('a|b</annotation>'), await exportHTML())
       await evaluate('v.dispatch({ selection: { anchor: 0 } })'); await sleep(150)
       check('格内公式渲染为单竖线', await evaluate(`[...document.querySelectorAll('.cm-md-table-cell annotation')].some(node => node.textContent === 'a|b')`), await exportHTML())
       check('导出的格内公式是单竖线', (await exportHTML()).includes('a|b</annotation>'), await exportHTML())
@@ -763,6 +798,18 @@ try {
       host.remove(); return result
     })()`)
     check('HTML 导出列宽按内容分配', widths.cells[1] > widths.cells[0] * 1.5 && widths.cells[1] > widths.cells[2] * 1.5 && widths.table <= widths.host + 1, JSON.stringify(widths))
+    // 手机宽度下多列短表也要放进正文：下限让位给内容（按正文内容宽度比，不含左右留白）。
+    await setDoc('| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n')
+    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false })
+    const narrow = await evaluate(`(() => {
+      const host = document.createElement('article'); host.className = 'colamd-document'; host.style.cssText = 'position:absolute;left:0;top:0'
+      host.innerHTML = window.__colamdExportDocumentHTML(); document.body.appendChild(host)
+      const style = getComputedStyle(host), content = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const result = { table: host.querySelector('table').getBoundingClientRect().width, content }
+      host.remove(); return result
+    })()`)
+    await send('Emulation.clearDeviceMetricsOverride')
+    check('手机宽度导出 HTML 多列短表不撑出正文', narrow.table <= narrow.content + 1, JSON.stringify(narrow))
     await setDoc(fixture)
   }
 

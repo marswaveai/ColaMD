@@ -157,8 +157,29 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   return withInlineStyle(node, childrenHTML(node, color))
 }
 
+const isMathSource = (node: Node): node is HTMLElement => node instanceof HTMLElement && node.classList.contains('cm-md-math-source')
+
 function childrenHTML(node: Node, inheritedColor = ''): string {
-  return Array.from(node.childNodes).map((child) => inlineHTML(child, inheritedColor)).join('')
+  const children = Array.from(node.childNodes)
+  let html = ''
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index]
+    if (!isMathSource(child)) {
+      html += inlineHTML(child, inheritedColor)
+      continue
+    }
+    // 表格里被藏起来的转义符会把正在编辑的公式切成几段，中间只隔着 CM 的占位元素；
+    // 拼回同一个公式再渲染，否则每段都不是完整公式，只能交出源码。
+    let source = child.textContent ?? '', last = index
+    for (let next = index + 1; next < children.length; next++) {
+      const part = children[next]
+      if (isMathSource(part)) { source += part.textContent ?? ''; last = next }
+      else if (!(part instanceof HTMLElement) || part.textContent) break
+    }
+    html += mathSourceHTML(source, !!child.closest('.cm-md-table-cell'))
+    index = last
+  }
+  return html
 }
 
 /** 一行里的正文（去掉列表标记、复制按钮这些零件）。 */

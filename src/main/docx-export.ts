@@ -86,7 +86,7 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
     } else if (node.type === 'break' || (node.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? ''))) {
       runs.push(new TextRun({ break: 1, ...style }))
     } else if (node.type === 'inlineCode') {
-      runs.push(new TextRun({ text: node.value ?? '', font: CODE_FONT, size: CODE_SIZE, shading: { fill: 'F1F3F5' }, noProof: true }))
+      runs.push(new TextRun({ ...style, text: node.value ?? '', font: CODE_FONT, size: CODE_SIZE, shading: { fill: 'F1F3F5' }, noProof: true }))
     } else if (node.type === 'strong') {
       runs.push(...inlineRuns(node.children, { ...style, bold: true }))
     } else if (node.type === 'emphasis') {
@@ -96,7 +96,7 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
     } else if (node.type === 'link' && node.url) {
       runs.push(new ExternalHyperlink({ link: node.url, children: inlineRuns(node.children, style) }))
     } else if (node.type === 'image') {
-      runs.push(new TextRun({ text: node.alt ? `[${node.alt}]` : '[image]', italics: true }))
+      runs.push(new TextRun({ ...style, text: node.alt ? `[${node.alt}]` : '[image]', italics: true }))
     } else {
       runs.push(...inlineRuns(node.children, style))
     }

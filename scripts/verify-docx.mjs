@@ -119,12 +119,16 @@ check('以段落开头的项仍和符号同一行', /• <\/w:t>(?:(?!<\/w:p>).)
 
 // 6. 表头：首行标为 Word 标题行（跨页重复）并加粗，数据行不加粗
 const tablePath = join(WORK, 'table.docx')
-writeFileSync(tablePath, await markdownToDocx({ content: '| 表头甲 | 表头乙 |\n|---|---|\n| 格一 | 格二 |\n', sourcePath: null }))
+writeFileSync(tablePath, await markdownToDocx({ content: '| 表头甲 | `代码头` | ![图标](x.png) |\n|---|---|---|\n| 格一 | 格二 | 格三 |\n', sourcePath: null }))
 const tableXml = execFileSync('unzip', ['-p', tablePath, 'word/document.xml']).toString('utf8')
-const headerRow = /<w:tr>(?:(?!<\/w:tr>).)*<\/w:tr>/s.exec(tableXml)?.[0] ?? ''
-const dataRow = /<w:tr>(?:(?!<\/w:tr>).)*格一(?:(?!<\/w:tr>).)*<\/w:tr>/s.exec(tableXml)?.[0] ?? ''
+const rows = tableXml.match(/<w:tr>(?:(?!<\/w:tr>).)*<\/w:tr>/gs) ?? []
+const [headerRow = '', dataRow = ''] = rows
+// 每段文字所在的 run 是否加粗：表头里普通字、行内代码、图片替代文字都要加粗。
+const runOf = (row, text) => new RegExp(`<w:r>(?:(?!</w:r>).)*${text}(?:(?!</w:r>).)*</w:r>`, 's').exec(row)?.[0] ?? ''
+check('表格导出两行', rows.length === 2 && dataRow.includes('格一'), String(rows.length))
 check('表头行跨页重复', /<w:tblHeader\/>/.test(headerRow) && headerRow.includes('表头甲'), headerRow.slice(0, 200))
-check('表头加粗、数据行不加粗', /<w:b\/>/.test(headerRow) && !/<w:b\/>/.test(dataRow) && !/<w:tblHeader\/>/.test(dataRow))
+check('表头文字、代码、图片替代文字都加粗', ['表头甲', '代码头', '\\[图标\\]'].every(text => /<w:b\/>/.test(runOf(headerRow, text))), headerRow.slice(0, 400))
+check('数据行不加粗也不重复', !/<w:b\/>/.test(dataRow) && !/<w:tblHeader\/>/.test(dataRow))
 mkdirSync(WORK, { recursive: true })
 rmSync(WORK, { recursive: true, force: true })
 console.log(`\n${passed} passed / ${failed} failed`)

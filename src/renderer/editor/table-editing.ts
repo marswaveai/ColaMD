@@ -1082,9 +1082,11 @@ const textStart = (line: Line) => line.from + /^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6
 function exitTable(state: EditorState, from: number, to: number, direction: number): TransactionSpec {
   const { doc } = state
   // 落点若在段落排版隐藏的分隔里（两个空行就整段隐藏），越过它落到相邻正文，与上下键一致。
+  // 向下越过后同样跳过下一行开头被藏起来的引用、列表标记，字才不会打在 `>`、`-` 前面。
   const land = (anchor: number) => {
     const hidden = hiddenRangeAt(state, anchor)
-    return { selection: { anchor: hidden ? (direction < 0 ? hidden.from : hidden.to) : anchor } }
+    if (!hidden) return { selection: { anchor } }
+    return { selection: { anchor: direction < 0 ? hidden.from : Math.max(hidden.to, textStart(doc.lineAt(hidden.to))) } }
   }
   if (direction < 0) {
     const first = doc.lineAt(from)
@@ -1139,12 +1141,18 @@ function navigate(view: EditorView, direction: number, vertical = false): boolea
 function cellNewlines(before: string, text: string, after: string): string {
   text = text.replace(/\r\n?/g, '\n')
   if (!text.includes('\n')) return text
-  // 行内公式不跨行，判断前先把换行当空格；代码跨度按表格自己的配对规则。
-  const flat = (before + text + after).replace(/\n/g, ' ')
+  // 行内公式不跨行，判断归属时先把换行换成一个普通字符。不能换成空格：`$|ab$` 处的换行
+  // 会变成 `$ ab$`，紧贴定界符的空格让它不再是公式。代码跨度按表格自己的配对规则。
+  const flat = before + text.replace(/\n/g, 'x') + after
   const code = tableCodeSpans(flat)
-  // 格子只有一行，独占一格的公式也会被判成块公式，一样算。
-  const spans = [...code, ...scanMath(flat, code)]
-  return text.replace(/\n/g, (_, index: number) => spans.some(span => before.length + index > span.from && before.length + index < span.to) ? ' ' : '\n')
+  // 格子只有一行，独占一格的公式也会被判成块公式，一样算。代码和公式互不重叠，按起点排好后顺序扫一遍。
+  const spans = [...code, ...scanMath(flat, code)].sort((a, b) => a.from - b.from)
+  let next = 0
+  return text.replace(/\n/g, (_, index: number) => {
+    const pos = before.length + index
+    while (next < spans.length && spans[next].to <= pos) next++
+    return next < spans.length && spans[next].from < pos ? ' ' : '\n'
+  })
 }
 
 function cellText(text: string): string {
@@ -1425,7 +1433,7 @@ function insertCellText(view: EditorView, from: number, to: number, text: string
     if (!withinCell(cell, from, to)) return false
     if (cell.start === cell.end && cell.left < cell.right) {
       // 只有空格的格子：写成 `| 内容 |`，不把字贴在右边的竖线上
-      const value = cellText(text)
+      const value = cellText(cellNewlines('', text, ''))
       const insert = ` ${value}${view.state.sliceDoc(cell.right, cell.right + 1) === '|' ? ' ' : ''}`
       const change = { from: cell.left, to: cell.right, insert }
       const caret = { position: view.state.changes(change).mapPos(cell.right, 1) - (insert.endsWith(' ') ? 1 : 0) }
@@ -1442,7 +1450,7 @@ function insertCellText(view: EditorView, from: number, to: number, text: string
   } else {
     const { table, row, column } = current
     const target = table.rows[row]
-    const values = Array.from({ length: table.align.length - target.cells.length }, (_, i) => i + target.cells.length === column ? cellText(text) : '')
+    const values = Array.from({ length: table.align.length - target.cells.length }, (_, i) => i + target.cells.length === column ? cellText(cellNewlines('', text, '')) : '')
     const suffix = rowSuffix(values, target.trailing)
     const change = { from: target.to, to: target.to, insert: suffix.text }
     const changes = preserveTableRows(view.state, [change], new Set([view.state.doc.lineAt(target.from).from]), new Map([[change, suffix.pipes]]))
@@ -1703,8 +1711,6 @@ const tableCompositionInput = ViewPlugin.fromClass(class {
     const { view } = this
     const composition = view.state.field(tableComposition)
     if (!composition) return
-    // 组字期间切成只读，收口时不写源码。
-    if (view.state.readOnly || !view.state.facet(EditorView.editable)) { view.dispatch({ effects: setTableComposition.of(false) }); return }
     const changes: TextChange[] = [], rows = new Set<number>()
     composition.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
       const cell = cellAround(composition.start, from, to)
@@ -1712,12 +1718,15 @@ const tableCompositionInput = ViewPlugin.fromClass(class {
       const change = cell ? cellChange(composition.start, cell, from, to, inserted.toString()) : { from, to, insert: inserted.toString() }
       if (change) changes.push(change)
     })
+    // 分隔空行里组字新起的一段：收口后光标要停在新字后面，不能被补上的段后分隔带走。
+    let caret: { line: number; offset: number } | undefined
     const separated = changes.map(change => {
       const line = composition.start.doc.lineAt(change.from)
       const side = change.from === change.to ? adjacentTable(composition.start, line) : 0
       if (!side || !change.insert) return change
       // 与直接打字同一条规则（见 separatorParts）。
       const { head, tail } = separatorParts(composition.start, line, side)
+      caret = { line: line.from, offset: head.length + change.insert.length }
       return { from: line.from, to: line.to, insert: head + change.insert + tail }
     })
     const safe = composition.start.changes(preserveTableRows(composition.start, separated, rows))
@@ -1731,7 +1740,8 @@ const tableCompositionInput = ViewPlugin.fromClass(class {
     })
     // 只派发实际转义差异；整段先删后插会把组字末尾的光标映回开头。
     const repair = view.state.changes(repairs)
-    dispatchCellEdit(view, view.state.update({ changes: repair, selection: view.state.selection.map(repair), effects: setTableComposition.of(false), annotations: tableEdit.of(true), userEvent: 'input.type.compose' }))
+    const selection = caret && changes.length === 1 ? EditorSelection.cursor(safe.mapPos(caret.line, -1) + caret.offset) : view.state.selection.map(repair)
+    dispatchCellEdit(view, view.state.update({ changes: repair, selection, effects: setTableComposition.of(false), annotations: tableEdit.of(true), userEvent: 'input.type.compose' }))
   }
   destroy(): void { this.destroyed = true }
   schedule(): void {

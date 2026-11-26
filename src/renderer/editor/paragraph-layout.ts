@@ -480,8 +480,8 @@ function joinHeadingForward(view: EditorView): boolean {
 // moveVertically 落进隐藏区间时按移动方向整段跳过：下移越过行尾会跳到下一段，
 // 上移到标题行首会退回上一段，中间那一行被整个略过；跳过之后的光标还丢了目标列。
 // 落点停在区间端点上时自己落位：区间另一端单独占着起点与落点之间的那一行，就落到那一端。
-function visibleVertical(view: EditorView, range: SelectionRange, forward: boolean): SelectionRange | null {
-  const next = view.moveVertically(range, forward)
+function visibleVertical(view: EditorView, range: SelectionRange, forward: boolean,
+  next = view.moveVertically(range, forward)): SelectionRange | null {
   const item = view.state.field(paragraphLayoutField).cursorRanges.find(gap => next.head === (forward ? gap.to : gap.from))
   // 没停在隐藏区间端点上就没有经过跳转。
   if (!item) return null
@@ -501,7 +501,8 @@ function visibleVertical(view: EditorView, range: SelectionRange, forward: boole
 
 /** 按段落排版看得见的行上下移动：表格等自带上下键的扩展也用它，空段才不会被跳过。 */
 export function moveVerticallyVisible(view: EditorView, range: SelectionRange, forward: boolean): SelectionRange {
-  return visibleVertical(view, range, forward) ?? view.moveVertically(range, forward)
+  const next = view.moveVertically(range, forward)
+  return visibleVertical(view, range, forward, next) ?? next
 }
 
 function moveLine(view: EditorView, forward: boolean): boolean {
