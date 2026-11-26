@@ -1,5 +1,6 @@
 import katex from 'katex'
 import { scanMath } from './math-scan'
+import { unescapeTablePipes } from '../../shared/markdown-tables'
 
 // 把编辑器画出来的 DOM 翻译成一篇干净的 HTML。
 //
@@ -135,7 +136,7 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   }
   // 正在编辑的完整行内公式也要交成渲染结果；局部复制保留所选原文。
   if (classes.contains('cm-md-math-source')) {
-    return mathSourceHTML(node.textContent ?? '')
+    return mathSourceHTML(node.textContent ?? '', !!node.closest('.cm-md-table-cell'))
   }
   // 公式（KaTeX）、mermaid 图、图片：它们已经是能独立成立的 HTML，原样带走
   if (classes.contains('cm-md-math') || classes.contains('cm-md-mermaid')) {
@@ -434,10 +435,10 @@ function isLineElement(node: Node): node is HTMLElement {
 }
 
 /** 与普通行内样式翻译分开，公式内部的颜色由 KaTeX 保留，外层颜色自然继承。 */
-function mathSourceHTML(source: string): string {
+function mathSourceHTML(source: string, inTable = false): string {
   const range = scanMath(source)[0]
   if (range?.from === 0 && range.to === source.length) {
-    try { return katex.renderToString(range.code, { displayMode: false, throwOnError: true, trust: false }) }
+    try { return katex.renderToString(inTable ? unescapeTablePipes(range.code) : range.code, { displayMode: false, throwOnError: true, trust: false }) }
     catch { /* 无效公式保留源码，不能丢字。 */ }
   }
   return escapeText(source)

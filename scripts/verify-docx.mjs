@@ -117,6 +117,14 @@ check('列表项里表格在后续段落之前', at('表头甲') >= 0 && at('表
 check('列表项里代码在后续段落之前', at('代码行') >= 0 && at('代码行') < at('代码后的段落'), `代码 ${at('代码行')} 段落 ${at('代码后的段落')}`)
 check('以段落开头的项仍和符号同一行', /• <\/w:t>(?:(?!<\/w:p>).)*普通项文字/s.test(listXml))
 
+// 6. 表头：首行标为 Word 标题行（跨页重复）并加粗，数据行不加粗
+const tablePath = join(WORK, 'table.docx')
+writeFileSync(tablePath, await markdownToDocx({ content: '| 表头甲 | 表头乙 |\n|---|---|\n| 格一 | 格二 |\n', sourcePath: null }))
+const tableXml = execFileSync('unzip', ['-p', tablePath, 'word/document.xml']).toString('utf8')
+const headerRow = /<w:tr>(?:(?!<\/w:tr>).)*<\/w:tr>/s.exec(tableXml)?.[0] ?? ''
+const dataRow = /<w:tr>(?:(?!<\/w:tr>).)*格一(?:(?!<\/w:tr>).)*<\/w:tr>/s.exec(tableXml)?.[0] ?? ''
+check('表头行跨页重复', /<w:tblHeader\/>/.test(headerRow) && headerRow.includes('表头甲'), headerRow.slice(0, 200))
+check('表头加粗、数据行不加粗', /<w:b\/>/.test(headerRow) && !/<w:b\/>/.test(dataRow) && !/<w:tblHeader\/>/.test(dataRow))
 mkdirSync(WORK, { recursive: true })
 rmSync(WORK, { recursive: true, force: true })
 console.log(`\n${passed} passed / ${failed} failed`)

@@ -120,11 +120,13 @@
   margin: 1em 0;
   border-collapse: collapse;
   width: 100%;
-  table-layout: fixed;
 }
 
+/* 列宽按内容分配，与编辑器和打印一致；长内容靠 anywhere 在格内折行，不撑破版心。
+ * 下限和编辑器格子相同，短编号列不会被长文字列挤没。 */
 .colamd-document th,
 .colamd-document td {
+  min-width: calc(2em + 26px);
   overflow-wrap: anywhere;
   word-break: normal;
   padding: 8px 12px;

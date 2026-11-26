@@ -1,6 +1,6 @@
 // 段落分隔只参与排版，不改源码。真正的空段落仍有正常行高。
 // 跨行替换必须由 StateField 提供；光标同时把这些区间当作原子，避免盲打。
-import { EditorSelection, EditorState, Prec, StateField, Transaction, type ChangeDesc, type Extension, type Range } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec, StateField, Transaction, type ChangeDesc, type Extension, type Range, type SelectionRange } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
@@ -367,6 +367,14 @@ const paragraphLayoutField = StateField.define<IncrementalLayout>({
   provide: field => EditorView.decorations.from(field, value => value.decorations),
 })
 
+/**
+ * 严格包含 pos 的隐藏区间（块间分隔，及与之相连的标题 `#`），没有返回 null。
+ * 其他模块要越过块间分隔时按它取两端，不自己数空行：几个空行算分隔、几个起算空段只在这里定。
+ */
+export function hiddenRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  return state.field(paragraphLayoutField, false)?.cursorRanges.find(range => pos > range.from && pos < range.to) ?? null
+}
+
 // atomicRanges 管方向键；这里只修正直接交互产生的单光标落点。
 // 程序定位、历史恢复和多选区的精确位置由调用方负责，不能按主光标猜方向。
 const visibleSelection = EditorState.transactionFilter.of(tr => {
@@ -472,14 +480,11 @@ function joinHeadingForward(view: EditorView): boolean {
 // moveVertically 落进隐藏区间时按移动方向整段跳过：下移越过行尾会跳到下一段，
 // 上移到标题行首会退回上一段，中间那一行被整个略过；跳过之后的光标还丢了目标列。
 // 落点停在区间端点上时自己落位：区间另一端单独占着起点与落点之间的那一行，就落到那一端。
-function moveLine(view: EditorView, forward: boolean): boolean {
-  const { state } = view
-  const range = state.selection.main
-  if (!range.empty || state.selection.ranges.length !== 1) return false
+function visibleVertical(view: EditorView, range: SelectionRange, forward: boolean): SelectionRange | null {
   const next = view.moveVertically(range, forward)
-  const item = state.field(paragraphLayoutField).cursorRanges.find(gap => next.head === (forward ? gap.to : gap.from))
-  // 没停在隐藏区间端点上就没有经过跳转，交回默认按键和其他扩展处理。
-  if (!item) return false
+  const item = view.state.field(paragraphLayoutField).cursorRanges.find(gap => next.head === (forward ? gap.to : gap.from))
+  // 没停在隐藏区间端点上就没有经过跳转。
+  if (!item) return null
   const start = view.coordsAtPos(range.head, range.assoc || 1)
   const landed = view.coordsAtPos(next.head, forward ? 1 : -1)
   const skipped = view.coordsAtPos(forward ? item.from : item.to, forward ? -1 : 1)
@@ -489,13 +494,25 @@ function moveLine(view: EditorView, forward: boolean): boolean {
     : skipped.bottom <= start.top && skipped.top >= landed.bottom)
   // 目标列按 moveVertically 的算法记下，连续移动才不会往行首漂。
   const goal = range.goalColumn ?? (start ? start.left - view.contentDOM.getBoundingClientRect().left : undefined)
-  view.dispatch({
-    // 要传 EditorSelection：单个 SelectionRange 会被当成 {anchor, head}，关联方向和目标列都丢掉。
-    selection: EditorSelection.create([between
-      ? EditorSelection.cursor(forward ? item.from : item.to, forward ? -1 : 1, undefined, goal)
-      : EditorSelection.cursor(next.head, next.assoc, undefined, goal)]),
-    scrollIntoView: true, userEvent: 'select',
-  })
+  return between
+    ? EditorSelection.cursor(forward ? item.from : item.to, forward ? -1 : 1, undefined, goal)
+    : EditorSelection.cursor(next.head, next.assoc, undefined, goal)
+}
+
+/** 按段落排版看得见的行上下移动：表格等自带上下键的扩展也用它，空段才不会被跳过。 */
+export function moveVerticallyVisible(view: EditorView, range: SelectionRange, forward: boolean): SelectionRange {
+  return visibleVertical(view, range, forward) ?? view.moveVertically(range, forward)
+}
+
+function moveLine(view: EditorView, forward: boolean): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (!range.empty || state.selection.ranges.length !== 1) return false
+  const moved = visibleVertical(view, range, forward)
+  // 没经过隐藏区间，交回默认按键和其他扩展处理。
+  if (!moved) return false
+  // 要传 EditorSelection：单个 SelectionRange 会被当成 {anchor, head}，关联方向和目标列都丢掉。
+  view.dispatch({ selection: EditorSelection.create([moved]), scrollIntoView: true, userEvent: 'select' })
   return true
 }
 

@@ -139,9 +139,11 @@ function imageParagraph(node: MarkdownNode, sourcePath: string | null, images: R
 function tableForNode(node: MarkdownNode): Table {
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: (node.children ?? []).map((row) => new TableRow({
+    // 首行是表头：加粗，并标成 Word 的标题行，长表跨页时每页重复。
+    rows: (node.children ?? []).map((row, index) => new TableRow({
+      tableHeader: index === 0,
       children: Array.from({ length: node.children?.[0]?.children?.length ?? 0 }, (_, column) => new TableCell({
-        children: [new Paragraph({ children: inlineRuns(row.children?.[column]?.children) })],
+        children: [new Paragraph({ children: inlineRuns(row.children?.[column]?.children, index === 0 ? { bold: true } : {}) })],
       })),
     })),
   })

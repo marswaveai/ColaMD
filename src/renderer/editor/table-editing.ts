@@ -8,6 +8,7 @@ import { isChinese } from '../ui-language'
 import { decorationsRefreshEffect, linkTextRange, livePreviewField } from './live-preview'
 import { unpairedBackticks, tableCodeSpans, tablePipes } from '../../shared/markdown-tables'
 import { markdownParser } from './state'
+import { hiddenRangeAt, moveVerticallyVisible } from './paragraph-layout'
 
 export interface TableCell {
   /** 含两侧竖线的整格 */
@@ -1050,6 +1051,24 @@ function adjacentTable(state: EditorState, line: Line): -1 | 1 | 0 {
   return 0
 }
 
+/**
+ * 在与表格相邻的分隔空行里打字，就是在两块之间新起一段：返回这一段正文前后要补的内容。
+ * 前缀用所在容器的（`> `、列表缩进），取表格的续行；空行的引用层数比表格少，说明它已在那层
+ * 引用之外，用它自己的。紧挨着有字的一侧各补一行分隔，否则正文会并进表格行或相邻段落。
+ */
+function separatorParts(state: EditorState, line: Line, side: -1 | 1): { head: string; tail: string } {
+  const { doc } = state
+  const quotes = (text: string) => (text.match(/>/g) ?? []).length
+  const own = /^[ \t>]*/.exec(line.text)![0]
+  const table = /^[ \t>]*/.exec(doc.line(line.number + (side < 0 ? -1 : 2)).text)![0]
+  let prefix = quotes(own) === quotes(table) ? table : own
+  if (prefix.endsWith('>')) prefix += ' '
+  const separator = prefix.replace(/[ \t]+$/, '')
+  const above = line.number > 1 && !blankLine(doc.line(line.number - 1).text)
+  const below = line.number < doc.lines && !blankLine(doc.line(line.number + 1).text)
+  return { head: (above ? separator + '\n' : '') + prefix, tail: below ? '\n' + separator : '' }
+}
+
 /** 行里正文开始的地方：跳过引用、列表与标题的标记，免得字打进被藏起来的标记前面。 */
 const textStart = (line: Line) => line.from + /^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6})[ \t]+)?/.exec(line.text)![0].length
 
@@ -1062,17 +1081,22 @@ const textStart = (line: Line) => line.from + /^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6
  */
 function exitTable(state: EditorState, from: number, to: number, direction: number): TransactionSpec {
   const { doc } = state
+  // 落点若在段落排版隐藏的分隔里（两个空行就整段隐藏），越过它落到相邻正文，与上下键一致。
+  const land = (anchor: number) => {
+    const hidden = hiddenRangeAt(state, anchor)
+    return { selection: { anchor: hidden ? (direction < 0 ? hidden.from : hidden.to) : anchor } }
+  }
   if (direction < 0) {
     const first = doc.lineAt(from)
     const above = first.number > 1 ? doc.line(first.number - 1) : null
-    if (above && !blankLine(above.text)) return { selection: { anchor: above.to } }
-    if (above && above.number > 1) return { selection: { anchor: doc.line(above.number - 1).to } }
+    if (above && !blankLine(above.text)) return land(above.to)
+    if (above && above.number > 1) return land(doc.line(above.number - 1).to)
     return { selection: { anchor: 0 }, effects: setTableParagraph.of({ at: 0, side: -1, gap: above ? '\n' : '\n\n', returnTo: state.selection.main.head }) }
   }
   const last = doc.lineAt(to)
   const below = last.number < doc.lines ? doc.line(last.number + 1) : null
-  if (below && !blankLine(below.text)) return { selection: { anchor: textStart(below) } }
-  if (below && below.number < doc.lines) return { selection: { anchor: textStart(doc.line(below.number + 1)) } }
+  if (below && !blankLine(below.text)) return land(textStart(below))
+  if (below && below.number < doc.lines) return land(textStart(doc.line(below.number + 1)))
   return { selection: { anchor: doc.length }, effects: setTableParagraph.of({ at: doc.length, side: 1, gap: below ? '\n' : '\n\n', returnTo: state.selection.main.head }) }
 }
 
@@ -1106,6 +1130,21 @@ function navigate(view: EditorView, direction: number, vertical = false): boolea
     selectCell(view, table, Math.floor(index / table.align.length), index % table.align.length)
   }
   return true
+}
+
+/**
+ * 写进格子的换行：落在行内代码或行内公式里的按 Markdown 语义写成空格（`<br>` 在那里只是字面字符，
+ * 会写坏代码和公式），其余保留换行，由 cellText 写成 `<br>`。按插入后的整格文字判断归属。
+ */
+function cellNewlines(before: string, text: string, after: string): string {
+  text = text.replace(/\r\n?/g, '\n')
+  if (!text.includes('\n')) return text
+  // 行内公式不跨行，判断前先把换行当空格；代码跨度按表格自己的配对规则。
+  const flat = (before + text + after).replace(/\n/g, ' ')
+  const code = tableCodeSpans(flat)
+  // 格子只有一行，独占一格的公式也会被判成块公式，一样算。
+  const spans = [...code, ...scanMath(flat, code)]
+  return text.replace(/\n/g, (_, index: number) => spans.some(span => before.length + index > span.from && before.length + index < span.to) ? ' ' : '\n')
 }
 
 function cellText(text: string): string {
@@ -1149,7 +1188,8 @@ function prepareCellChange(cell: TableCell, context: ReturnType<typeof cellEditC
   if (hidden.has(to - 1)) to = empty ? to - 1 : from === to - 1 ? to + 1 : to - 1
   if (hidden.has(from - 1)) from--
   const escapes = (pos: number, next: string) => !inCode(pos) && (next.startsWith('|') || (/^(?:\\|`|<br)/i.test(next) && !verbatim(pos)))
-  let insert = inCode(from) && inCode(to) ? text.replace(/\r\n?|\n/g, '<br>') : cellText(text)
+  const lines = cellNewlines(source.slice(0, from - cell.left), text, source.slice(to - cell.left))
+  let insert = inCode(from) && inCode(to) ? lines.replace(/\n/g, '<br>') : cellText(lines)
   const beforeOdd = !!parity[from - cell.left]
   if (beforeOdd && escapes(from, insert)) insert = `\\${insert}`
   const endsOdd = /^\\*$/.test(insert) ? beforeOdd !== loneSlash(insert) : loneSlash(insert)
@@ -1532,11 +1572,11 @@ function navigationSeparator(state: EditorState, line: Line): boolean {
 }
 
 /** 公开几何移动先尊重其它扩展的 atomic 跳过，再对实际落到的分隔继续移动。 */
-function movePastSeparators(view: EditorView, range: SelectionRange, direction: 1 | -1, moved = view.moveVertically(range, direction > 0)): SelectionRange {
+function movePastSeparators(view: EditorView, range: SelectionRange, direction: 1 | -1, moved = moveVerticallyVisible(view, range, direction > 0)): SelectionRange {
   const caret = view.coordsAtPos(range.head, range.assoc || direction)
   const goal = range.goalColumn ?? (caret ? caret.left - view.contentDOM.getBoundingClientRect().left : undefined)
   while (navigationSeparator(view.state, view.state.doc.lineAt(moved.head))) {
-    const next = view.moveVertically(EditorSelection.cursor(moved.head, direction, undefined, goal), direction > 0)
+    const next = moveVerticallyVisible(view, EditorSelection.cursor(moved.head, direction, undefined, goal), direction > 0)
     if (direction > 0 ? next.head <= moved.head : next.head >= moved.head) break
     moved = next
   }
@@ -1583,7 +1623,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     if (extend) return false
     // 原生移动可能停在列表/引用的隐藏标记内部；只归一化语法树真实存在的不可见前缀，
     // 其余正文、代码行与软换行仍交给 CM 的公开移动规则。
-    const native = view.moveVertically(range, direction > 0)
+    const native = moveVerticallyVisible(view, range, direction > 0)
     const moved = movePastSeparators(view, range, direction, native)
     const line = view.state.doc.lineAt(moved.head)
     const start = linePrefixStart(view.state, line)
@@ -1663,6 +1703,8 @@ const tableCompositionInput = ViewPlugin.fromClass(class {
     const { view } = this
     const composition = view.state.field(tableComposition)
     if (!composition) return
+    // 组字期间切成只读，收口时不写源码。
+    if (view.state.readOnly || !view.state.facet(EditorView.editable)) { view.dispatch({ effects: setTableComposition.of(false) }); return }
     const changes: TextChange[] = [], rows = new Set<number>()
     composition.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
       const cell = cellAround(composition.start, from, to)
@@ -1674,8 +1716,9 @@ const tableCompositionInput = ViewPlugin.fromClass(class {
       const line = composition.start.doc.lineAt(change.from)
       const side = change.from === change.to ? adjacentTable(composition.start, line) : 0
       if (!side || !change.insert) return change
-      const content = line.text.slice(0, change.from - line.from) + change.insert + line.text.slice(change.to - line.from)
-      return { from: line.from, to: line.to, insert: side < 0 ? line.text + '\n' + content : content + '\n' + line.text }
+      // 与直接打字同一条规则（见 separatorParts）。
+      const { head, tail } = separatorParts(composition.start, line, side)
+      return { from: line.from, to: line.to, insert: head + change.insert + tail }
     })
     const safe = composition.start.changes(preserveTableRows(composition.start, separated, rows))
     const repairs: TextChange[] = []
@@ -1766,29 +1809,28 @@ export const tableEditing = [
   tableField,
   tableGeometry.of([]),
   tableLayout,
-  // 点击仍可落在表外的分隔行。首次输入时保留这条分隔，避免正文被
-  // Markdown 重新解析成表格行；纯导航不写源码。续引用与普通输入共用此规则。
+  // 点击仍可落在表外的分隔行。在这里打字是在两块之间新起一段：带上所在容器的前缀
+  // （`> `、列表缩进），并在紧挨着有字的一侧补一行分隔，否则正文会被并进表格行或相邻段落。
   EditorState.transactionFilter.of(tr => {
     if (!tr.docChanged || !tr.isUserEvent('input') || tr.annotation(tableEdit) || tr.startState.field(tableComposition, false)) return tr
-    let repair: { from: number; insert: string } | undefined
-    let selection: EditorSelection | undefined
+    let repair: ChangeSpec[] | undefined
+    let caret = 0
     tr.changes.iterChanges((from, to, next, _end, text) => {
       if (repair || from !== to || !text.length) return
       const line = tr.startState.doc.lineAt(from)
       const side = adjacentTable(tr.startState, line)
-      if (side < 0) {
-        repair = { from: next - (from - line.from), insert: line.text + '\n' }
-      } else if (side > 0) {
-        repair = { from: next + text.length + line.to - from, insert: '\n' + line.text }
-        selection = tr.newSelection
-      }
+      if (!side) return
+      const { head, tail } = separatorParts(tr.startState, line, side)
+      const end = next + text.length
+      // 新文档坐标：本行原有的前缀字符换成段前内容，光标后的残余前缀换成段后内容；打进来的字不动，输入法组字不受影响。
+      repair = [{ from: next - (from - line.from), to: next, insert: head }, { from: end, to: end + (line.to - from), insert: tail }]
+      caret = end
     })
     if (!repair) return tr
-    const extra = tr.newDoc.length
-    const mapping = ChangeSet.of(repair, extra)
+    const mapping = ChangeSet.of(repair, tr.newDoc.length)
     return {
       changes: tr.changes.compose(mapping),
-      selection: selection ?? tr.newSelection.map(mapping),
+      selection: EditorSelection.cursor(mapping.mapPos(caret, -1)),
       effects: tr.effects.map(effect => effect.map(mapping)).filter((effect): effect is StateEffect<unknown> => !!effect),
       annotations: [Transaction.userEvent.of(tr.annotation(Transaction.userEvent)!),
         Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) !== false)],
@@ -1925,8 +1967,11 @@ export const tableEditing = [
     { key: 'Mod-Shift-Enter', run: view => insertRow(view, false) },
     { key: 'Shift-Enter', run: view => {
       if (insertParagraphText(view, '\n')) return true
-      if (!currentCell(view.state)) return false
+      const current = currentCell(view.state)
+      if (!current) return false
       const { from, to } = view.state.selection.main
+      // 代码和公式里没有「格内换行」（`<br>` 在里面只是字面字符），按键不做任何事。
+      if (current.cell && cellNewlines(view.state.sliceDoc(current.cell.left, from), '\n', view.state.sliceDoc(to, current.cell.right)) !== '\n') return true
       return insertCellText(view, from, to, '\n')
     } },
     { key: 'Backspace', run: view => deleteAtBoundary(view, -1) },
