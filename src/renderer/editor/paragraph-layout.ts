@@ -619,9 +619,6 @@ function emptyListLine(state: EditorState, pos: number): boolean {
 function prosePosition(state: EditorState, pos: number): boolean {
   const { blocks, protected: protectedRanges } = state.field(paragraphLayoutField)
   if (protectedRanges.some(range => pos >= range.from && pos < range.to)) return false
-  const block = blocks.find(item => pos >= item.from && pos <= item.to)
-  if (block) return block.prose && !emptyListLine(state, pos)
-  if (state.doc.lineAt(pos).text.trim() !== '') return false
   // 退出列表留下的可编辑空段也按正文换段。
   const blank = state.doc.lineAt(pos)
   if (blank.length === 0) {
@@ -631,6 +628,9 @@ function prosePosition(state: EditorState, pos: number): boolean {
     })
     if (visible) return true
   }
+  const block = blocks.find(item => pos >= item.from && pos <= item.to)
+  if (block) return block.prose && !emptyListLine(state, pos)
+  if (state.doc.lineAt(pos).text.trim() !== '') return false
   // 空行只有在普通正文之间或文末才接管；代码块、列表、引用里的 Enter 沿用已有行为。
   const before = blocks.findLast(item => item.to < pos)
   const after = blocks.find(item => item.from > pos)
