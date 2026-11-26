@@ -470,10 +470,14 @@ function tableCellsHTML(cells: HTMLElement[], tag: 'th' | 'td'): string {
   return cells.map(cell => `<${tag} style="overflow-wrap:anywhere;word-break:normal;text-align:${cell.style.textAlign || 'left'}">${childrenHTML(cell).replace(/^[ \t]+|[ \t]+$/g, '')}</${tag}>`).join('')
 }
 
-/** 列表/引用归属与分组都读取源码行；先展开表格的布局包装，保留每行的归属信息。 */
+/**
+ * 列表/引用归属与分组都读取源码行；先展开表格的布局包装，保留每行的归属信息。
+ * 块间留白（段落排版的 `.cm-md-block-space`）只是屏幕上的空白，不是内容，去掉才不会把一个列表、引用切成两段。
+ */
 function tableLines(nodes: Node[]): Node[] {
+  const space = (node: Node) => node instanceof HTMLElement && node.classList.contains('cm-md-block-space')
   return nodes.flatMap(node => node instanceof HTMLElement && node.classList.contains('cm-md-table-widget')
-    ? Array.from(node.childNodes) : [node])
+    ? Array.from(node.childNodes) : [node]).filter(node => !space(node))
 }
 
 /** 选中的一段 → 干净的 HTML。复制用它。 */

@@ -13,6 +13,7 @@
 
 import { EditorSelection, type Extension, type SelectionRange } from '@codemirror/state'
 import { Direction, EditorView, RectangleMarker, drawSelection, layer } from '@codemirror/view'
+import { inParagraphSeparator } from './paragraph-layout'
 
 const SPECIAL_BLOCK_SELECTOR = '.cm-md-table-widget, .cm-md-mermaid, .cm-md-math-block, .cm-md-html-block'
 
@@ -61,7 +62,6 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
   const baseTop = scrollRect.top - view.scrollDOM.scrollTop * scaleY
 
   const markers: RectangleMarker[] = []
-  let prevLineEl: HTMLElement | null = null
 
   for (let ln = firstLineNum; ln <= lastLineNum; ln++) {
     const line = doc.line(ln)
@@ -72,12 +72,10 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
     // 不在这一行画任何色带，避免缩进行左侧冒出一块多余的空白选区。
     if (ln > firstLineNum && segTo === line.from) continue
 
+    // 折叠进上一段的源码行可能还带有引用标记或缩进，不单独画选区。
+    if (inParagraphSeparator(view.state, line.from)) continue
     const lineEl = lineElementAt(view, segFrom)
     if (!lineEl) continue
-
-    // 段落分隔装饰把空行折叠进了上一段的 .cm-line，不重复绘制。
-    if (line.length === 0 && lineEl === prevLineEl) continue
-    prevLineEl = lineEl
 
     const lineRect = lineEl.getBoundingClientRect()
     if (lineRect.height <= 0) continue
