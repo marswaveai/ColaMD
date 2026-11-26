@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 let WORK
@@ -152,8 +152,8 @@ function analyseCode(paths, rows) {
 }
 
 async function runCase(testCase) {
-  const port = 9500 + Math.floor(Math.random() * 400)
-  const inspect = port + 1000
+  const port = await freePort()
+  const inspect = await freePort()
   const dir = join(EVIDENCE, testCase.name)
   mkdirSync(dir, { recursive: true })
   const fixture = join(dir, `${testCase.name}.md`)

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp } from './verify-workdir.mjs'
+import { stopVerifyApp, freePort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -17,7 +17,7 @@ const file = join(directory, 'caret.md')
 writeFileSync(file, '光标验证\n')
 const launcher = join(directory, 'launch.cjs')
 writeFileSync(launcher, `require(${JSON.stringify(join(root, 'scripts/offscreen-window.cjs'))})`)
-const port = 10100 + Math.floor(Math.random() * 200)
+const port = await freePort()
 const electron = createRequire(import.meta.url)('electron')
 const environment = { ...process.env }
 delete environment.ELECTRON_RUN_AS_NODE

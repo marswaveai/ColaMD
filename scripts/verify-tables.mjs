@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -14,8 +14,8 @@ const { dir, udd } = verifyWorkdir('tables')
 const file = join(dir, 'tables.md')
 const fixture = '# 单元格编辑\n\n| 名称 | 内容 | 数量 |\n| :--- | :---: | ---: |\n| 苹果 | **加粗**和 `代码` | 123 |\n|| 空格子 | |\n| 缺省 |\n\n表格后的正文。\n'
 writeFileSync(file, fixture)
-const port = 9940 + Math.floor(Math.random() * 10)
-const inspect = port + 1000
+const port = await freePort()
+const inspect = await freePort()
 // user-data-dir 不隔离主进程的 ~/.colamd；正式回归也不应改用户的最近文件和主题。
 const isolatedHome = join(dir, 'home')
 mkdirSync(isolatedHome, { recursive: true })

@@ -11,6 +11,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:net'
 
 const ROOT = join(homedir(), 'Library', 'Caches', 'colamd-verify')
 
@@ -42,8 +43,10 @@ export function verifyWorkdir(name) {
   const dir = join(ROOT, name)
   // 只擦自己名下这一格，别碰 Caches 里别人的东西
   if (!dir.startsWith(`${ROOT}/`)) throw new Error(`工作目录必须落在 ${ROOT} 下：${dir}`)
-  // 上一轮要是被强杀了，先把它的进程收掉，再擦目录：不然进程还占着文件
-  stopVerifyApp(ROOT)
+  // 上一轮要是被强杀了，先把它的进程收掉，再擦目录：不然进程还占着文件。
+  // 只收自己名下的：收全部会把同时在跑的别的验收杀掉，几个脚本就只能排队跑。
+  // 带上结尾的 `/`，`table` 不会连 `table-caret` 一起命中。
+  stopVerifyApp(`${dir}/`)
   wipe(dir)
   mkdirSync(dir, { recursive: true })
   process.on('exit', () => wipe(dir))
@@ -56,4 +59,20 @@ export function verifyWorkdir(name) {
   // 主 profile 叫 udd-main 而不是 udd：按标记杀进程是子串匹配，`udd` 会连
   // `udd-cheatsheet` 一起命中。verify:features 同时开两扇窗口，那样会误杀。
   return { dir, udd: join(dir, 'udd-main') }
+}
+
+/**
+ * 系统分给的空闲端口。以前各脚本在固定区间里随机挑，区间互相重叠，
+ * 同时跑几个脚本时会撞上同一个调试端口，连到别人的窗口上。
+ */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.unref()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
 }

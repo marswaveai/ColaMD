@@ -18,7 +18,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const { dir: WORK, udd } = verifyWorkdir('list-input')
@@ -219,7 +219,7 @@ const scenarios = [
 
 async function main() {
   writeFileSync(join(WORK, 'list.md'), '占位\n', 'utf8')
-  const port = 9900 + Math.floor(Math.random() * 60)
+  const port = await freePort()
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', join(WORK, 'list.md'),
     `--user-data-dir=${udd}`, `--remote-debugging-port=${port}`
   ], { cwd: join(import.meta.dirname, '..'), stdio: 'ignore', detached: true })

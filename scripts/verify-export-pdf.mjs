@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 assertBuildFresh()
@@ -133,8 +133,8 @@ async function runCase(testCase) {
   const out = join(EVIDENCE, `${testCase.name}.pdf`)
   writeFileSync(source, fixture(), 'utf8')
 
-  const port = 9900 + Math.floor(Math.random() * 60)
-  const inspect = port + 1000
+  const port = await freePort()
+  const inspect = await freePort()
   const log = openSync(join(EVIDENCE, `${testCase.name}-electron.log`), 'a')
   spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source, `--user-data-dir=${udd}`,
     '--force-color-profile=srgb',

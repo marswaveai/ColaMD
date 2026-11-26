@@ -20,7 +20,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 assertBuildFresh()
@@ -253,7 +253,7 @@ async function main() {
   const files = readdirSync(THEMES).filter((f) => f.endsWith('.css')).sort()
   const contents = new Map(files.map((f) => [f, readFileSync(join(THEMES, f), 'utf8')]))
 
-  const port = 9990 + Math.floor(Math.random() * 30)
+  const port = await freePort()
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source, `--user-data-dir=${udd}`,
     `--remote-debugging-port=${port}`
   ], { cwd: APP, stdio: 'ignore', detached: true })

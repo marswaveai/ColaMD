@@ -43,13 +43,13 @@ const scenarios = [
 if (args.includes('--fixture-only')) { console.log(JSON.stringify({ fixtureFile, bytes: Buffer.byteLength(fixture), scenarios }, null, 2)); process.exit(0) }
 
 await import(pathToFileURL(join(root, 'scripts/build-freshness.mjs')).href).then(m => m.assertBuildFresh())
-const { verifyWorkdir, stopVerifyApp } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
+const { verifyWorkdir, stopVerifyApp, freePort } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
 const require = createRequire(join(root, 'package.json'))
 const { dir: runtime, udd } = verifyWorkdir('source-mode')
 const file = join(runtime, 'fixture.md')
 writeFileSync(file, fixture)
 const originalMtime = statSync(file).mtimeMs
-const port = 20600 + Math.floor(Math.random() * 200)
+const port = await freePort()
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
 const child = spawn(require('electron'), ['scripts/offscreen-window.cjs', file, '--user-data-dir=' + udd, '--remote-debugging-port=' + port,
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],

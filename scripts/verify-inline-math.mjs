@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp } from './verify-workdir.mjs'
+import { stopVerifyApp, freePort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -17,11 +17,11 @@ const file = join(directory, 'caret.md')
 writeFileSync(file, '光标验证\n')
 const launcher = join(directory, 'launch.cjs')
 writeFileSync(launcher, `globalThis.__mathElectron=require('electron');const {app}=globalThis.__mathElectron;const {mkdirSync}=require('fs');mkdirSync(${JSON.stringify(directory+'/home')},{recursive:true});app.setPath('home',${JSON.stringify(directory+'/home')});app.on('browser-window-created',(_event,win)=>{win.setSize(1000,760);win.webContents.setBackgroundThrottling(false)});require(${JSON.stringify(join(root, 'scripts/offscreen-window.cjs'))})`)
-const port = 10100 + Math.floor(Math.random() * 200)
+const port = await freePort(), inspectPort = await freePort()
 const electron = createRequire(import.meta.url)('electron')
 const environment = { ...process.env }
 delete environment.ELECTRON_RUN_AS_NODE
-const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, `--remote-debugging-port=${port}`, `--inspect=${port+1000}`], { cwd: root, env: environment, stdio: 'ignore' })
+const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, `--remote-debugging-port=${port}`, `--inspect=${inspectPort}`], { cwd: root, env: environment, stdio: 'ignore' })
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 let socket, mainSocket, sequence = 0, passed = 0
 const failures = [], runtimeErrors = [], pending = new Map()
@@ -60,7 +60,7 @@ try {
     assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails))
     return result.result.value
   }
-  const mainTarget = (await (await fetch(`http://127.0.0.1:${port+1000}/json/list`)).json()).find(target=>target.type==='node')
+  const mainTarget = (await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json()).find(target=>target.type==='node')
   mainSocket = new WebSocket(mainTarget.webSocketDebuggerUrl)
   await new Promise((resolve,reject)=>{mainSocket.addEventListener('open',resolve);mainSocket.addEventListener('error',reject)})
   const mainEval = expression => new Promise((resolve,reject)=>{

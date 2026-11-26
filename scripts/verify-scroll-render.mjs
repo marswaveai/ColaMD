@@ -13,7 +13,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 import './verify-live-preview.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -104,7 +104,7 @@ async function main() {
   const source = join(WORK, 'big.md')
   writeFileSync(source, fixture(), 'utf8')
 
-  const port = 9960 + Math.floor(Math.random() * 30)
+  const port = await freePort()
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source, `--user-data-dir=${udd}`,
     `--remote-debugging-port=${port}`
   ], { cwd: APP, stdio: 'ignore', detached: true })

@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 assertBuildFresh()
@@ -936,7 +936,7 @@ async function checkCodeCursor(renderer) {
 /** 语法速查：单独开一次窗口量一遍（它和夹具不是同一份文档）。 */
 async function checkCheatsheet() {
   const source = join(APP, 'resources', 'templates', 'cheatsheet.md')
-  const port = 9990 + Math.floor(Math.random() * 9)
+  const port = await freePort()
   const child = spawn('npx', ['electron', launcher, source, `--user-data-dir=${join(WORK, 'udd-cheatsheet')}`,
     `--remote-debugging-port=${port}`
   ], { cwd: APP, stdio: 'ignore', detached: true })
@@ -1215,7 +1215,7 @@ async function checkListTableExport(renderer) {
 async function checkTyping() {
   const source = join(WORK, 'typing.md')
   writeFileSync(source, '')
-  const port = 9995 + Math.floor(Math.random() * 4)
+  const port = await freePort()
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source,
     `--user-data-dir=${join(WORK, 'udd-typing')}`, `--remote-debugging-port=${port}`
   ], { cwd: APP, stdio: 'ignore', detached: true })
@@ -1418,7 +1418,7 @@ function main() {
     writeFileSync(source, fixture(), 'utf8')
     writeFileSync(join(WORK, 'pixel.png'), PIXEL_PNG)
 
-    const port = 9960 + Math.floor(Math.random() * 30)
+    const port = await freePort()
     const child = spawn('npx', ['electron', launcher, source, `--user-data-dir=${udd}`,
       `--remote-debugging-port=${port}`
     ], { cwd: APP, stdio: 'ignore', detached: true })
