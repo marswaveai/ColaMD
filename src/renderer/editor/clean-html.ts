@@ -252,7 +252,7 @@ function listContext(node: Node): { path: ListPath; quoted: boolean } | null {
 }
 
 /** 同一个源码 ListItem 的多段、表格和子列表，共用一个 li。 */
-function renderOwnedList(nodes: Node[], depth: number): string {
+function renderOwnedList(nodes: Node[], depth: number, wrapTables: boolean): string {
   let html = '', index = 0
   while (index < nodes.length) {
     const first = listContext(nodes[index])!.path[depth]
@@ -266,7 +266,7 @@ function renderOwnedList(nodes: Node[], depth: number): string {
         if (path.list !== first.list || path.item !== item) break
         group.push(nodes[index++])
       }
-      const body = blocksHTML(group, depth)
+      const body = blocksHTML(group, depth, wrapTables)
       // 单段紧凑列表沿用原来的 li>文字；多块列表保留段落边界。
       const singleParagraph = body.startsWith('<p>') && body.indexOf('</p>') === body.length - 4
       html += `<li>${singleParagraph ? body.slice(3, -4).trimStart() : body}</li>`
@@ -299,7 +299,7 @@ function renderCode(lines: HTMLElement[]): string {
   return `<pre><code>${escapeText(code)}</code></pre>`
 }
 
-function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): string {
+function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth: number, wrapTables: boolean): string {
   if (kind === 'code') return renderCode(lines)
   if (kind === 'li') return renderList(lines)
   if (kind === 'quote') {
@@ -308,7 +308,7 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
       clone.classList.remove('cm-md-blockquote')
       return clone
     })
-    return `<blockquote>${blocksHTML(inner, ownerDepth)}</blockquote>`
+    return `<blockquote>${blocksHTML(inner, ownerDepth, wrapTables)}</blockquote>`
   }
   if (kind === 'table') {
     let html = ''
@@ -317,6 +317,7 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
     const flush = () => {
       if (head || body.length) {
         let table = `<table>${head}<tbody>${body.join('')}</tbody></table>`
+        if (wrapTables) table = `<div class="colamd-table-scroll">${table}</div>`
         const first = lines[0]
         // 带 listPath 的行由列表归属逻辑处理；独立合入 main 时沿用旧列表信息。
         if (first.classList.contains('cm-md-li') && !first.dataset.listPath) {
@@ -365,7 +366,7 @@ function mergeable(kind: LineKind): boolean {
 }
 
 /** 把一串「行」按块翻译成 HTML。行与行之间是编辑器自己的排版，这里重建文档结构。 */
-function blocksHTML(nodes: Node[], ownerDepth = -1): string {
+function blocksHTML(nodes: Node[], ownerDepth = -1, wrapTables = false): string {
   let html = ''
   let index = 0
   let quoteEnd = 0
@@ -391,7 +392,7 @@ function blocksHTML(nodes: Node[], ownerDepth = -1): string {
           clone.classList.remove('cm-md-blockquote')
           return clone
         })
-        html += `<blockquote>${blocksHTML(inner, ownerDepth)}</blockquote>`
+        html += `<blockquote>${blocksHTML(inner, ownerDepth, wrapTables)}</blockquote>`
         index = next
         continue
       }
@@ -406,7 +407,7 @@ function blocksHTML(nodes: Node[], ownerDepth = -1): string {
       const depth = ownerDepth < 0
         ? group.reduce((min, part) => Math.min(min, listContext(part)!.path.length - 1), context.path.length - 1)
         : ownerDepth + 1
-      html += renderOwnedList(group, depth)
+      html += renderOwnedList(group, depth, wrapTables)
       continue
     }
     if (!isLineElement(node)) {
@@ -445,7 +446,7 @@ function blocksHTML(nodes: Node[], ownerDepth = -1): string {
     } else {
       index += 1
     }
-    html += renderGroup(kind, group, ownerDepth)
+    html += renderGroup(kind, group, ownerDepth, wrapTables)
   }
   return html
 }
@@ -482,5 +483,5 @@ export function selectionHTMLFrom(fragment: DocumentFragment): string {
 
 /** 整篇文档 → 干净的 HTML。导出 HTML 用它。 */
 export function documentHTMLFrom(root: HTMLElement): string {
-  return blocksHTML(tableLines(Array.from(root.children)))
+  return blocksHTML(tableLines(Array.from(root.children)), -1, true)
 }

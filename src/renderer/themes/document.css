@@ -122,21 +122,21 @@
   width: 100%;
 }
 
-/* 列宽按内容分配，与编辑器和打印一致；长内容靠 anywhere 在格内折行，不撑破版心。
- * 下限和编辑器格子相同，短编号列不会被长文字列挤没。 */
-.colamd-document th,
-.colamd-document td {
-  min-width: calc(2em + 26px);
-  overflow-wrap: anywhere;
-  word-break: normal;
-  padding: 8px 12px;
-  border: 1px solid var(--border-color);
+/* 列数或不可拆内容超过版心时，只滚动表格。常规表格仍按内容自动分列。 */
+.colamd-document .colamd-table-scroll {
+  container-type: inline-size;
+  margin: 1em 0;
+  overflow-x: auto;
 }
 
-/* 手机宽度下列数一多，下限之和就超过正文宽度；这时让位给内容，表格按内容自然压缩。 */
-@media (max-width: 600px) {
-  .colamd-document th,
-  .colamd-document td { min-width: 0; }
+.colamd-document .colamd-table-scroll > table { margin: 0; }
+
+.colamd-document th,
+.colamd-document td {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  padding: 8px clamp(4px, 1.5cqi, 12px);
+  border: 1px solid var(--border-color);
 }
 
 .colamd-document th {

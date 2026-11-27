@@ -225,6 +225,32 @@ try {
         }
       }
     },
+    async exitSyntax() {
+      const table = '| A | B |\n|---|---|\n| x | y |'
+      const cases = [
+        ['下方分隔线和引用待办', `${table}\n\n---\n\n> - [ ] 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['上方分隔线和带结束标记的标题', `# 正文 ###\n\n---\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '正文'],
+        ['列表中标题', `${table}\n\n- # 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['围栏代码开头', `${table}\n\n\`\`\`text\n# 正文\n\`\`\`\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '# 正文'],
+        ['围栏代码结尾', `\`\`\`text\n# 正文\n\`\`\`\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '# 正文'],
+        ['转义引用符', `${table}\n\n\\> 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '\\> 正文'],
+      ]
+      for (const [name, source, word, offset, directions, body] of cases) {
+        const start = source.indexOf(body), end = start + body.length
+        for (const direction of directions) {
+          await setDoc(source); await select(word, offset)
+          await key(direction)
+          const at = await head()
+          const horizontal = direction === 'ArrowRight' || direction === 'ArrowLeft'
+          check(`${name}${direction}落在可编辑正文`, at >= start && at <= end &&
+            (!horizontal || at === (direction === 'ArrowLeft' ? end : start)), JSON.stringify({ at, start, end }))
+          await type('新')
+          check(`${name}${direction}输入保留 Markdown 标记`, await doc() === source.slice(0, at) + '新' + source.slice(at), await doc())
+          await key('z', MOD)
+          check(`${name}${direction}输入可撤销`, await doc() === source, await doc())
+        }
+      }
+    },
     async separatorInput() {
       // 引用、列表里与表格相邻的分隔空行：打字（含输入法）是在两块之间新起一段，带容器前缀、两侧保留分隔。
       const cases = [
@@ -290,6 +316,26 @@ try {
         await key('Enter', 8)
         check(`公式定界符内侧 Shift+Enter 不写 <br>（第 ${offset} 位）`, await doc() === edge, await doc())
       }
+      for (const [formula, offset, inserted, expected, rendered] of [
+        ['$ab$', 1, '\r\n  x', '$xab$', 'xab'],
+        ['$ab$', 3, 'x \n ', '$abx$', 'abx'],
+        ['$ab$', 3, '\n', '$ab$', 'ab'],
+        ['$ab$', 0, '$ \nx\ny\n $', '$x y$', 'x y'],
+        ['\\(a+b=2\\)', 2, '\nx', '\\(xa+b=2\\)', 'xa+b=2'],
+        ['\\(a+b=2\\)', 7, 'x\n', '\\(a+b=2x\\)', 'a+b=2x'],
+        ['xx', 0, 'before\n$a\n$\nafter', 'before<br>$a$<br>after', 'a'],
+      ]) {
+        const source = `| A |\n|---|\n| ${formula} |\n`
+        await setDoc(source); await select(formula, offset, offset === 0 ? formula.length : 0)
+        await paste(inserted)
+        check(`粘贴保留公式定界符语法 ${JSON.stringify(inserted)}`, await doc() === source.replace(formula, expected), await doc())
+        await select('A'); await sleep(80)
+        check(`离开编辑后仍渲染公式 ${rendered}`, await evaluate(`[...v.contentDOM.querySelectorAll('.cm-md-table-cell annotation')].some(node => node.textContent === ${JSON.stringify(rendered)})`), await exportHTML())
+        if (formula !== expected) {
+          await key('z', MOD)
+          check(`公式粘贴可一步撤销 ${rendered}`, await doc() === source, await doc())
+        }
+      }
       const blank = '| A | B |\n|---|---|\n| x |   |\n'
       await setDoc(blank); await clickCell(1, 1)
       await paste('$x\ny$'); await sleep(120)
@@ -331,6 +377,45 @@ try {
         check(`输入法提交 ${JSON.stringify(text)} 保护格线和邻格代码`, await doc() === original.replace('| x |', `| ${expected}x |`), await doc())
         await key('z', MOD)
         check(`输入法提交 ${JSON.stringify(text)} 一步撤销`, await doc() === original, await doc())
+      }
+    },
+    async semanticTableWidth() {
+      const stylesheet = await evaluate(`[...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n')`)
+      const dimensions = viewport => evaluate(`(() => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:absolute;left:0;top:0;border:0;width:${viewport}px;height:800px';
+        document.body.appendChild(frame);
+        const doc = frame.contentDocument;
+        const style = doc.createElement('style');
+        style.textContent = ${JSON.stringify(stylesheet)} + 'html, body { height:auto; overflow:visible } body { min-width:320px }';
+        doc.head.appendChild(style);
+        doc.body.className = document.body.className;
+        const host = doc.createElement('article');
+        host.className = 'colamd-document';
+        host.innerHTML = window.__colamdExportDocumentHTML();
+        doc.body.appendChild(host);
+        const table = host.querySelector('table'), scroll = table.parentElement, computed = frame.contentWindow.getComputedStyle(host);
+        const content = host.clientWidth - parseFloat(computed.paddingLeft) - parseFloat(computed.paddingRight);
+        const result = {
+          content, table:table.getBoundingClientRect().width, scroll:scroll.clientWidth, scrollWidth:scroll.scrollWidth,
+          page:doc.documentElement.scrollWidth, count:table.rows[0].cells.length,
+          columns:[...table.rows[0].cells].map(cell => cell.getBoundingClientRect().width)
+        };
+        scroll.scrollLeft = scroll.scrollWidth;
+        result.scrolled = scroll.scrollLeft;
+        frame.remove();
+        return result;
+      })()`)
+      await setDoc('| 序 | 说明 | 备注 |\n|---|---|---|\n| 1 | ' + '这一列是很长的说明文字，'.repeat(12) + ' | 备注 |\n| 20000000000000000000000000000000000000000 | 短 | x |\n')
+      const sized = await dimensions(688)
+      check('HTML 导出列宽按内容分配', sized.columns[1] > sized.columns[0] * 1.5 && sized.columns[1] > sized.columns[2] * 1.5 && sized.table <= sized.content + 1, JSON.stringify(sized))
+      for (const [viewport, count, overflow] of [[1280, 14, false], [620, 10, false], [360, 10, false], [360, 64, true]]) {
+        const row = (value) => '|' + Array(count).fill(value).join('|') + '|\n'
+        await setDoc(row(' H ') + row('---') + row(' x '))
+        const result = await dimensions(viewport)
+        check(`${viewport}px 下 ${count} 列 HTML 表格保持在正文宽度内`, result.count === count &&
+          Math.abs(result.scroll - result.content) <= 1 && result.page <= viewport &&
+          (overflow ? result.scrolled > 0 && result.scrollWidth >= result.table - 1 : result.table <= result.content + 1), JSON.stringify(result))
       }
     },
     async imeLifecycle() {
@@ -1648,7 +1733,7 @@ try {
       await key('z', MOD)
       check(`${name}中文输入可撤销`, await doc() === source)
     }
-    check(`${name}导出保留表格`, html.includes('<table>') && (name !== '引用中的表格' || html.includes('<blockquote><table>')) && (name !== '列表中的表格' || html.includes('<ul><li><table>')))
+    check(`${name}导出保留表格`, html.includes('<table>') && (name !== '引用中的表格' || html.includes('<blockquote><div class="colamd-table-scroll"><table>')) && (name !== '列表中的表格' || html.includes('<ul><li><div class="colamd-table-scroll"><table>')))
   }
   const wrapped = '# 多行单元格\n\n| A | B |\n|---|---|\n| first<br>second | last |\n| next | data |\n'
   await setDoc(wrapped)

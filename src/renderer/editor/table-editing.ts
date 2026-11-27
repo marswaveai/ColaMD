@@ -1069,8 +1069,33 @@ function separatorParts(state: EditorState, line: Line, side: -1 | 1): { head: s
   return { head: (above ? separator + '\n' : '') + prefix, tail: below ? '\n' + separator : '' }
 }
 
-/** 行里正文开始的地方：跳过引用、列表与标题的标记，免得字打进被藏起来的标记前面。 */
-const textStart = (line: Line) => line.from + /^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6})[ \t]+)?/.exec(line.text)![0].length
+/** 按语法树取一行可输入的范围。分隔线和围栏行没有正文位置。 */
+function editableLine(state: EditorState, line: Line): { from: number; to: number } | null {
+  let from = line.from, to = line.to, syntaxOnly = false
+  const space = (start: number, end: number) => /^[ \t]*$/.test(state.sliceDoc(start, end))
+  syntaxTree(state).iterate({
+    from: line.from, to: line.to,
+    enter(node) {
+      if (node.from < line.from || node.to > line.to) return
+      const parent = node.node.parent?.name
+      if (node.name === 'HorizontalRule' || (node.name === 'CodeMark' && parent === 'FencedCode')) {
+        syntaxOnly = true
+        return false
+      }
+      const next = state.sliceDoc(node.to, node.to + 1)
+      const heading = node.name === 'HeaderMark' && parent?.startsWith('ATXHeading')
+      if (heading && !space(from, node.from)) {
+        to = node.from - state.sliceDoc(from, node.from).match(/[ \t]*$/)![0].length
+      } else if (node.name === 'QuoteMark' || (node.name === 'ListMark' && next === ' ') ||
+          node.name === 'TaskMarker' || (heading && /^[ \t]$/.test(next))) {
+        if (space(from, node.from)) {
+          from = node.to + line.text.slice(node.to - line.from).match(/^[ \t]*/)![0].length
+        }
+      }
+    },
+  })
+  return syntaxOnly ? null : { from, to: Math.max(from, to) }
+}
 
 /**
  * 光标离开 [from, to] 这张表格的落点。
@@ -1079,31 +1104,38 @@ const textStart = (line: Line) => line.from + /^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6
  * 向下是下一块的开头，向上是上一块的末尾，和渲染后看到的「上一段 / 下一段」一致。
  * 文档边界外先给一个临时输入位置，实际输入正文时才创建段落。
  */
-function exitTable(state: EditorState, from: number, to: number, direction: number): TransactionSpec {
+function exitTable(state: EditorState, from: number, to: number, direction: number, vertical?: SelectionRange): TransactionSpec {
   const { doc } = state
-  // 落点若在段落排版隐藏的分隔里（两个空行就整段隐藏），越过它落到相邻正文，与上下键一致。
-  // 向下越过后同样跳过下一行开头被藏起来的引用、列表标记，字才不会打在 `>`、`-` 前面。
-  const land = (anchor: number) => {
-    const hidden = hiddenRangeAt(state, anchor)
-    if (!hidden) return { selection: { anchor } }
-    return { selection: { anchor: direction < 0 ? hidden.from : Math.max(hidden.to, textStart(doc.lineAt(hidden.to))) } }
+  const boundary = doc.lineAt(direction < 0 ? from : to)
+  let number = boundary.number + direction
+  if (number > 0 && number <= doc.lines && blankLine(doc.line(number).text)) number += direction
+  while (number > 0 && number <= doc.lines) {
+    const line = doc.line(number)
+    const bounds = editableLine(state, line)
+    if (bounds && !navigationSeparator(state, line)) {
+      // 普通缩进和容器续行缩进也要保留，否则在行首插字会把续行移出原容器。
+      const start = Math.max(bounds.from, line.from + line.text.match(/^[ \t]*/)![0].length)
+      const end = Math.max(start, bounds.to)
+      const anchor = direction < 0 ? end : start
+      const hidden = hiddenRangeAt(state, anchor)
+      if (!hidden) {
+        const head = vertical && doc.lineAt(vertical.head).number === number
+          ? Math.max(start, Math.min(end, vertical.head)) : anchor
+        return { selection: EditorSelection.create([EditorSelection.cursor(head, direction, undefined, vertical?.goalColumn)]) }
+      }
+      const edge = doc.lineAt(direction < 0 ? hidden.from : hidden.to).number
+      if ((edge - number) * direction > 0) { number = edge; continue }
+    }
+    number += direction
   }
-  if (direction < 0) {
-    const first = doc.lineAt(from)
-    const above = first.number > 1 ? doc.line(first.number - 1) : null
-    if (above && !blankLine(above.text)) return land(above.to)
-    if (above && above.number > 1) return land(doc.line(above.number - 1).to)
-    return { selection: { anchor: 0 }, effects: setTableParagraph.of({ at: 0, side: -1, gap: above ? '\n' : '\n\n', returnTo: state.selection.main.head }) }
-  }
-  const last = doc.lineAt(to)
-  const below = last.number < doc.lines ? doc.line(last.number + 1) : null
-  if (below && !blankLine(below.text)) return land(textStart(below))
-  if (below && below.number < doc.lines) return land(textStart(doc.line(below.number + 1)))
-  return { selection: { anchor: doc.length }, effects: setTableParagraph.of({ at: doc.length, side: 1, gap: below ? '\n' : '\n\n', returnTo: state.selection.main.head }) }
+  const side = direction < 0 ? -1 : 1
+  const at = side < 0 ? 0 : doc.length
+  const gap = doc.lineAt(at).text.trim() ? '\n\n' : '\n'
+  return { selection: { anchor: at }, effects: setTableParagraph.of({ at, side, gap, returnTo: state.selection.main.head }) }
 }
 
-function leaveTable(view: EditorView, table: MarkdownTable, direction: number): void {
-  const exit = exitTable(view.state, table.from, table.to, direction)
+function leaveTable(view: EditorView, table: MarkdownTable, direction: number, vertical?: SelectionRange): void {
+  const exit = exitTable(view.state, table.from, table.to, direction, vertical)
   view.dispatch({ ...exit, userEvent: 'select', scrollIntoView: true })
   focusParagraph(view)
 }
@@ -1141,17 +1173,25 @@ function navigate(view: EditorView, direction: number, vertical = false): boolea
 function cellNewlines(before: string, text: string, after: string): string {
   text = text.replace(/\r\n?/g, '\n')
   if (!text.includes('\n')) return text
-  // 行内公式不跨行，判断归属时先把换行换成一个普通字符。不能换成空格：`$|ab$` 处的换行
-  // 会变成 `$ ab$`，紧贴定界符的空格让它不再是公式。代码跨度按表格自己的配对规则。
-  const flat = before + text.replace(/\n/g, 'x') + after
+  // 扫描时用等长占位字符跨过换行及其粘贴空白，保留词和公式定界符的位置。
+  const breaks = /[ \t]*\n[ \t\n]*/g
+  const flat = before + text.replace(breaks, space => 'x'.repeat(space.length)) + after
   const code = tableCodeSpans(flat)
-  // 格子只有一行，独占一格的公式也会被判成块公式，一样算。代码和公式互不重叠，按起点排好后顺序扫一遍。
-  const spans = [...code, ...scanMath(flat, code)].sort((a, b) => a.from - b.from)
-  let next = 0
-  return text.replace(/\n/g, (_, index: number) => {
-    const pos = before.length + index
-    while (next < spans.length && spans[next].to <= pos) next++
-    return next < spans.length && spans[next].from < pos ? ' ' : '\n'
+  const math = scanMath(flat, code)
+  let nextCode = 0, nextMath = 0
+  return text.replace(breaks, (space, index: number) => {
+    const start = before.length + index, end = start + space.length
+    while (nextCode < code.length && code[nextCode].to <= start) nextCode++
+    while (nextMath < math.length && math[nextMath].to <= start) nextMath++
+    const formula = math[nextMath]
+    if (formula && formula.from < start && end < formula.to) {
+      // 单个 `$` 和 `\(` 不接收紧贴定界符的空白。只去掉此次插入的边缘换行空白。
+      const open = flat.slice(formula.from, formula.from + 2)
+      const delimiter = open === '\\(' ? 2 : open.startsWith('$') && open !== '$$' ? 1 : 0
+      return delimiter && (start === formula.from + delimiter || end === formula.to - delimiter)
+        ? '' : space.replace(/\n/g, ' ')
+    }
+    return code[nextCode]?.from < start && end < code[nextCode].to ? space.replace(/\n/g, ' ') : space
   })
 }
 
@@ -1591,25 +1631,6 @@ function movePastSeparators(view: EditorView, range: SelectionRange, direction: 
   return EditorSelection.cursor(moved.head, moved.assoc, undefined, goal)
 }
 
-/** 按语法树实际存在的行首标记（引用、列表、标题）计算正文起点，避免误把代码块里的 `# ` 或缩进当成 Markdown 前缀跳过。 */
-function linePrefixStart(state: EditorState, line: Line): number {
-  let end = line.from
-  let found = false
-  syntaxTree(state).iterate({
-    from: line.from,
-    to: line.to,
-    enter: (node) => {
-      if (node.name !== 'QuoteMark' && node.name !== 'ListMark' && node.name !== 'HeaderMark') return
-      const gap = state.sliceDoc(end, node.from)
-      if (!/^[ \t]*$/.test(gap)) return false
-      found = true
-      end = node.to
-      while (end < line.to && (state.sliceDoc(end, end + 1) === ' ' || state.sliceDoc(end, end + 1) === '\t')) end++
-    },
-  })
-  return found ? end : line.from
-}
-
 function moveVertical(view: EditorView, direction: 1 | -1, extend = false): boolean {
   if (returnFromParagraph(view, direction)) return true
   if (view.state.selection.ranges.length > 1) return false
@@ -1618,7 +1639,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     const range = view.state.selection.main
     const first = view.state.doc.line(1)
     const caret = view.coordsAtPos(range.head)
-    const firstStart = view.coordsAtPos(textStart(first))
+    const firstStart = view.coordsAtPos(editableLine(view.state, first)?.from ?? first.from)
     if (direction < 0 && !extend && range.empty && range.head <= first.to &&
       /^[ \t]*>/.test(first.text) && caret && firstStart && caret.top <= firstStart.top) {
       view.dispatch({ selection: { anchor: 0 }, effects: setTableParagraph.of({ at: 0, side: -1,
@@ -1634,7 +1655,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     const native = moveVerticallyVisible(view, range, direction > 0)
     const moved = movePastSeparators(view, range, direction, native)
     const line = view.state.doc.lineAt(moved.head)
-    const start = linePrefixStart(view.state, line)
+    const start = editableLine(view.state, line)?.from ?? line.from
     const skipped = moved.head !== native.head
     if (skipped || (start > line.from && moved.head < start)) {
       view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(Math.max(start, moved.head), 1, undefined, moved.goalColumn)]), userEvent: 'select', scrollIntoView: true })
@@ -1659,12 +1680,15 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     const next = row + direction
     if (next < 0 || next >= table.rows.length) {
       const boundary = view.state.doc.lineAt(direction < 0 ? table.from : table.to)
-      if (direction < 0 ? boundary.number === 1 : boundary.number === view.state.doc.lines) {
-        if (!extend) { leaveTable(view, table, direction); return true }
+      const atEdge = direction < 0 ? boundary.number === 1 : boundary.number === view.state.doc.lines
+      if (!extend) {
+        const moved = atEdge ? undefined : movePastSeparators(view, range, direction)
+        leaveTable(view, table, direction, moved)
+        return true
       }
-      // 浏览与 Tab/Enter 都跨过分隔；方向键仍由真实几何保留目标横坐标。
       const moved = movePastSeparators(view, range, direction)
-      pos = Math.max(textStart(view.state.doc.lineAt(moved.head)), moved.head)
+      const line = view.state.doc.lineAt(moved.head)
+      pos = Math.max(editableLine(view.state, line)?.from ?? line.from, moved.head)
     } else {
       const target = table.rows[next].cells[column]
       view.focus()
