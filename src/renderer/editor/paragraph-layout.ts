@@ -487,7 +487,8 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
     if (kept) retained.add(layout)
     else rebuilt.push(layout)
     const head = layout.own ?? layout.blocks[0]
-    const touchTo = head ? Math.min(state.doc.length, Math.max(head.contentFrom, head.to + 1)) : to
+    // 空引用、空列表段可能还属于这个语法节点，即使正文已经在前一行结束。
+    const touchTo = head ? Math.min(state.doc.length, Math.max(to, head.contentFrom, head.to + 1)) : to
     parts.push({ from, to, name, parent, previous: last, skipped, wrapped, leading, layout, touchFrom, touchTo,
       end: kept ? part.end : Math.max(touchTo, layoutEnd(layout, to)) })
     return layout
