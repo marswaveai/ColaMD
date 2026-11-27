@@ -18,7 +18,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, waitForDebugPort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const { dir: WORK, udd } = verifyWorkdir('list-input')
@@ -219,12 +219,12 @@ const scenarios = [
 
 async function main() {
   writeFileSync(join(WORK, 'list.md'), '占位\n', 'utf8')
-  const port = await freePort()
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', join(WORK, 'list.md'),
-    `--user-data-dir=${udd}`, `--remote-debugging-port=${port}`
+    `--user-data-dir=${udd}`, '--remote-debugging-port=0'
   ], { cwd: join(import.meta.dirname, '..'), stdio: 'ignore', detached: true })
 
   try {
+    const port = await waitForDebugPort(udd, child)
     const page = await waitTarget(port, (t) => t.type === 'page' && /index\.html/.test(t.url))
     const renderer = await connect(page.webSocketDebuggerUrl)
     // 窗口在屏幕外、又交出了键盘焦点：不开焦点模拟，键盘事件落不到编辑器上

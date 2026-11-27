@@ -43,15 +43,14 @@ const scenarios = [
 if (args.includes('--fixture-only')) { console.log(JSON.stringify({ fixtureFile, bytes: Buffer.byteLength(fixture), scenarios }, null, 2)); process.exit(0) }
 
 await import(pathToFileURL(join(root, 'scripts/build-freshness.mjs')).href).then(m => m.assertBuildFresh())
-const { verifyWorkdir, stopVerifyApp, freePort } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
+const { verifyWorkdir, stopVerifyApp, waitForDebugPort } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
 const require = createRequire(join(root, 'package.json'))
 const { dir: runtime, udd } = verifyWorkdir('source-mode')
 const file = join(runtime, 'fixture.md')
 writeFileSync(file, fixture)
 const originalMtime = statSync(file).mtimeMs
-const port = await freePort()
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
-const child = spawn(require('electron'), ['scripts/offscreen-window.cjs', file, '--user-data-dir=' + udd, '--remote-debugging-port=' + port,
+const child = spawn(require('electron'), ['scripts/offscreen-window.cjs', file, '--user-data-dir=' + udd, '--remote-debugging-port=0',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
   { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
 let launchOutput = '', ws, exitCode = 1
@@ -62,6 +61,7 @@ const check = (name, ok, detail) => { results.push({ name, passed: !!ok, detail 
 const transcript = { root, label, fixtureFile, fixtureBytes: Buffer.byteLength(fixture), results, failures, errors, cases: [] }
 
 try {
+  const port = await waitForDebugPort(udd, child)
   let page
   for (let i = 0; i < 180 && !page; i++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page') } catch {}

@@ -14,7 +14,8 @@
 // 参数布局和 `electron . <文件>` 一致（主进程取的是 process.argv.slice(2)）。
 const { app } = require('electron')
 const { join } = require('path')
-const { mkdirSync } = require('fs')
+const { mkdirSync, writeFileSync } = require('fs')
+const { url: inspectorUrl } = require('node:inspector')
 
 // user-data-dir 不隔离 app.getPath('home')；验收的最近文件与主题也必须独立。
 const profile = process.argv.find(arg => arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length)
@@ -22,6 +23,8 @@ if (profile) {
   const verificationHome = join(profile, 'isolated-home')
   mkdirSync(verificationHome, { recursive: true })
   app.setPath('home', verificationHome)
+  const endpoint = inspectorUrl()
+  if (endpoint) writeFileSync(join(profile, 'InspectorPort'), new URL(endpoint).port)
 }
 
 const FAR_AWAY = -100000

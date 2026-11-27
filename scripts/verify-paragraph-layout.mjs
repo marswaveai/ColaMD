@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { verifyWorkdir, stopVerifyApp, freePort } from './verify-workdir.mjs'
+import { verifyWorkdir, stopVerifyApp, waitForDebugPort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -193,15 +193,15 @@ const fixture = join(dir, '段落排版.md')
 writeFileSync(fixture, '# 段落排版\n\n测试正文。\n')
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
-const port = await freePort()
 const app = spawn(join(ROOT, 'node_modules/.bin/electron'), [
   join(ROOT, 'scripts/offscreen-window.cjs'), fixture, `--user-data-dir=${udd}`,
-  `--remote-debugging-port=${port}`,
+  '--remote-debugging-port=0',
 ], { cwd: ROOT, env, stdio: 'ignore' })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let socket
 
 async function connect() {
+  const port = await waitForDebugPort(udd, app)
   let page
   for (let i = 0; i < 120 && !page; i++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page') } catch {}

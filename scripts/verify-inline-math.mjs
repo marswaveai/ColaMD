@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, freePort } from './verify-workdir.mjs'
+import { stopVerifyApp, waitForDebugPort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -17,11 +17,10 @@ const file = join(directory, 'caret.md')
 writeFileSync(file, '光标验证\n')
 const launcher = join(directory, 'launch.cjs')
 writeFileSync(launcher, `globalThis.__mathElectron=require('electron');const {app}=globalThis.__mathElectron;const {mkdirSync}=require('fs');mkdirSync(${JSON.stringify(directory+'/home')},{recursive:true});app.setPath('home',${JSON.stringify(directory+'/home')});app.on('browser-window-created',(_event,win)=>{win.setSize(1000,760);win.webContents.setBackgroundThrottling(false)});require(${JSON.stringify(join(root, 'scripts/offscreen-window.cjs'))})`)
-const port = await freePort(), inspectPort = await freePort()
 const electron = createRequire(import.meta.url)('electron')
 const environment = { ...process.env }
 delete environment.ELECTRON_RUN_AS_NODE
-const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, `--remote-debugging-port=${port}`, `--inspect=${inspectPort}`], { cwd: root, env: environment, stdio: 'ignore' })
+const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, '--remote-debugging-port=0', '--inspect=0'], { cwd: root, env: environment, stdio: 'ignore' })
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 let socket, mainSocket, sequence = 0, passed = 0
 const failures = [], runtimeErrors = [], pending = new Map()
@@ -30,6 +29,8 @@ const check = (name, valid, detail) => {
   else { failures.push({ name, detail }); console.log(`FAIL ${name} ${JSON.stringify(detail)}`) }
 }
 try {
+  const profile = join(directory, 'profile')
+  const [port, inspectPort] = await Promise.all([waitForDebugPort(profile, child), waitForDebugPort(profile, child, 'main')])
   let page
   for (let attempt = 0; attempt < 150 && !page; attempt++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(target => target.type === 'page') } catch {}

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir, freePort } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, waitForDebugPort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -14,14 +14,12 @@ const { dir, udd } = verifyWorkdir('tables')
 const file = join(dir, 'tables.md')
 const fixture = '# 单元格编辑\n\n| 名称 | 内容 | 数量 |\n| :--- | :---: | ---: |\n| 苹果 | **加粗**和 `代码` | 123 |\n|| 空格子 | |\n| 缺省 |\n\n表格后的正文。\n'
 writeFileSync(file, fixture)
-const port = await freePort()
-const inspect = await freePort()
 // user-data-dir 不隔离主进程的 ~/.colamd；正式回归也不应改用户的最近文件和主题。
 const isolatedHome = join(dir, 'home')
 mkdirSync(isolatedHome, { recursive: true })
 const launcher = join(dir, 'launch.cjs')
-writeFileSync(launcher, `const {app}=require('electron');app.setPath('home',${JSON.stringify(isolatedHome)});if(process.env.COLAMD_VERIFY_VISIBLE==='1'){app.on('browser-window-created',(_event,win)=>win.webContents.setBackgroundThrottling(false));require(${JSON.stringify(join(ROOT, 'dist/main/index.js'))})}else require(${JSON.stringify(join(ROOT, 'scripts/offscreen-window.cjs'))})`)
-const child = spawn(electron, [launcher, file, `--user-data-dir=${udd}`, `--remote-debugging-port=${port}`, `--inspect=${inspect}`], { cwd: ROOT, stdio: 'ignore' })
+writeFileSync(launcher, `const {app}=require('electron');app.setPath('home',${JSON.stringify(isolatedHome)});require(${JSON.stringify(join(ROOT, 'scripts/offscreen-window.cjs'))})`)
+const child = spawn(electron, [launcher, file, `--user-data-dir=${udd}`, '--remote-debugging-port=0', '--inspect=0'], { cwd: ROOT, stdio: 'ignore' })
 let measure = async () => {}
 const sleep = async ms => {
   await new Promise(resolve => setTimeout(resolve, ms))
@@ -35,6 +33,7 @@ const check = (name, value, detail = '') => {
   console.log(`PASS ${name}`)
 }
 try {
+  const [port, inspect] = await Promise.all([waitForDebugPort(udd, child), waitForDebugPort(udd, child, 'main')])
   let page
   for (let i = 0; i < 150; i++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(target => target.type === 'page') } catch {}
