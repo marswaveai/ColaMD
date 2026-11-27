@@ -1083,11 +1083,12 @@ function editableLine(state: EditorState, line: Line): { from: number; to: numbe
         return false
       }
       const next = state.sliceDoc(node.to, node.to + 1)
+      const hasSpace = /^[ \t]$/.test(next)
       const heading = node.name === 'HeaderMark' && parent?.startsWith('ATXHeading')
       if (heading && !space(from, node.from)) {
         to = node.from - state.sliceDoc(from, node.from).match(/[ \t]*$/)![0].length
-      } else if (node.name === 'QuoteMark' || (node.name === 'ListMark' && next === ' ') ||
-          node.name === 'TaskMarker' || (heading && /^[ \t]$/.test(next))) {
+      } else if (node.name === 'QuoteMark' || node.name === 'TaskMarker' ||
+          (hasSpace && (node.name === 'ListMark' || heading))) {
         if (space(from, node.from)) {
           from = node.to + line.text.slice(node.to - line.from).match(/^[ \t]*/)![0].length
         }
