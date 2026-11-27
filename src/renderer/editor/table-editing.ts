@@ -1069,7 +1069,7 @@ function separatorParts(state: EditorState, line: Line, side: -1 | 1): { head: s
   return { head: (above ? separator + '\n' : '') + prefix, tail: below ? '\n' + separator : '' }
 }
 
-/** 按语法树取一行可输入的范围。分隔线和围栏行没有正文位置。 */
+/** 按语法树取一行可输入的范围。分隔线、围栏和只有首尾标记的标题没有正文位置。 */
 function editableLine(state: EditorState, line: Line): { from: number; to: number } | null {
   let from = line.from, to = line.to, syntaxOnly = false
   const space = (start: number, end: number) => /^[ \t]*$/.test(state.sliceDoc(start, end))
@@ -1077,16 +1077,17 @@ function editableLine(state: EditorState, line: Line): { from: number; to: numbe
     from: line.from, to: line.to,
     enter(node) {
       if (node.from < line.from || node.to > line.to) return
-      const parent = node.node.parent?.name
-      if (node.name === 'HorizontalRule' || (node.name === 'CodeMark' && parent === 'FencedCode')) {
+      const parent = node.node.parent
+      if (node.name === 'HorizontalRule' || (node.name === 'CodeMark' && parent?.name === 'FencedCode')) {
         syntaxOnly = true
         return false
       }
       const next = state.sliceDoc(node.to, node.to + 1)
       const hasSpace = /^[ \t]$/.test(next)
-      const heading = node.name === 'HeaderMark' && parent?.startsWith('ATXHeading')
-      if (heading && !space(from, node.from)) {
+      const heading = node.name === 'HeaderMark' && parent?.name.startsWith('ATXHeading') ? parent : null
+      if (heading && heading.firstChild?.from !== node.from) {
         to = node.from - state.sliceDoc(from, node.from).match(/[ \t]*$/)![0].length
+        syntaxOnly ||= to <= from
       } else if (node.name === 'QuoteMark' || node.name === 'TaskMarker' ||
           (hasSpace && (node.name === 'ListMark' || heading))) {
         if (space(from, node.from)) {

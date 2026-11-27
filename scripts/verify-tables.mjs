@@ -230,6 +230,10 @@ try {
       const cases = [
         ['下方分隔线和引用待办', `${table}\n\n---\n\n> - [ ] 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
         ['上方分隔线和带结束标记的标题', `# 正文 ###\n\n---\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '正文'],
+        ['下方有正文和结束标记的标题', `${table}\n\n## 正文 ###\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['下方有结束标记的空标题', `${table}\n\n## ###\n\n正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['上方有结束标记的空标题', `正文\n\n##  ###\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '正文'],
+        ['嵌套引用有结束标记的空标题', `${table}\n\n> > ## ###\n> >\n> > 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
         ['列表中标题', `${table}\n\n- # 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
         ['制表符分隔的列表', `${table}\n\n-\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
         ['制表符分隔的有序列表', `${table}\n\n1.\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
@@ -253,6 +257,14 @@ try {
           await key('z', MOD)
           check(`${name}${direction}输入可撤销`, await doc() === source, await doc())
         }
+      }
+      const emptyHeading = `${table}\n\n## \n\n后文\n`
+      for (const direction of ['ArrowRight', 'ArrowDown']) {
+        await setDoc(emptyHeading); await select('y', 1)
+        await key(direction)
+        check(`只有开头标记的空标题${direction}仍可输入`, await head() === emptyHeading.indexOf('## ') + 3, await head())
+        await type('新')
+        check(`只有开头标记的空标题${direction}保留标题语法`, await doc() === emptyHeading.replace('## ', '## 新'), await doc())
       }
     },
     async separatorInput() {
