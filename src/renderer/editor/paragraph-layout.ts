@@ -224,7 +224,8 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   // 引用末尾的空 `>` 行和文末一样：只留最后一行可输入的空段，回车新起的一段才看得见。
   const close = (container: SyntaxNode, last: Block): void => {
     if (container.name !== 'Blockquote') return
-    const end = state.doc.lineAt(last.to).number, close = quoteEnd(state, container)
+    const end = state.doc.lineAt(last.to).number
+    const close = state.doc.lineAt(Math.max(container.from, container.to - 1)).number
     if (close - end >= 2) separator(end, close, { heading: last.heading, tail: true })
   }
   const inner = (container: SyntaxNode, quoted: boolean): void => {
@@ -340,31 +341,14 @@ function blankQuote(node: SyntaxNode): boolean {
 /** 空行：引用里只剩标记的行也算。 */
 const blankText = (text: string) => /^[ \t>]*$/.test(text)
 
-/**
- * 引用的最后一行。Lezer 的引用停在最后一段正文，后面只有 `>` 的行（回车新起的空段）仍属于它；
- * 嵌套引用只认至少有同样层数 `>` 的行，少一层的归外层。
- */
-function quoteEnd(state: EditorState, node: SyntaxNode): number {
-  let depth = 0
-  for (let parent: SyntaxNode | null = node; parent; parent = parent.parent) if (parent.name === 'Blockquote') depth++
-  let end = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
-  while (end < state.doc.lines) {
-    const text = state.doc.line(end + 1).text
-    if (!/^[ \t]*(?:>[ \t]*)+$/.test(text) || (text.match(/>/g)?.length ?? 0) < depth) break
-    end++
-  }
-  return end
-}
-
 function layoutBlock(state: EditorState, node: SyntaxNode): Block {
   const first = state.doc.lineAt(node.from)
   const heading = /^ATXHeading([1-6])$/.exec(node.name)
   const marker = heading ? /^ {0,3}#{1,6}[ \t]+/.exec(first.text) : null
   // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
   let last = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
-  if (node.name === 'Blockquote') last = quoteEnd(state, node)
   // 松散列表的项会把后面的分隔空行包进来，块终点按最后一行有字的行算。
-  else if (/^(?:BulletList|OrderedList|ListItem)$/.test(node.name)) {
+  if (/^(?:BulletList|OrderedList|ListItem)$/.test(node.name)) {
     while (last > first.number && blankText(state.doc.line(last).text)) last--
   }
   return {
