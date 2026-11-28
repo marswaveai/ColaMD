@@ -126,8 +126,18 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   }
   if (classes.contains('cm-md-link')) {
     const href = node.getAttribute('data-href') ?? ''
-    // 为 a、mark 补齐继承的文字颜色，避免浏览器默认色覆盖。
-    return `<a href="${escapeAttribute(href)}"${inlineStyleAttribute(node, inheritedColor)}>${childrenHTML(node, color)}</a>`
+    // Resolve relative links against an inert base when checking the scheme.
+    // Retain the original path and anchor in the exported HTML.
+    try {
+      const protocol = new URL(href, 'https://colamd.invalid/').protocol
+      if (['http:', 'https:', 'mailto:', 'tel:', 'file:'].includes(protocol)) {
+        // 为 a、mark 补齐继承的文字颜色，避免浏览器默认色覆盖。
+        return `<a href="${escapeAttribute(href)}"${inlineStyleAttribute(node, inheritedColor)}>${childrenHTML(node, color)}</a>`
+      }
+    } catch {
+      // Invalid URL: keep the link text and formatting.
+    }
+    return withInlineStyle(node, childrenHTML(node, color))
   }
   if (classes.contains('cm-md-footnote-ref')) {
     return `<sup${inlineStyleAttribute(node)}>${escapeText(node.textContent ?? '')}</sup>`
@@ -136,7 +146,8 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   if (classes.contains('cm-md-math-source')) {
     return mathSourceHTML(node.textContent ?? '', !!node.closest('.cm-md-table-cell'))
   }
-  // 公式（KaTeX）、mermaid 图、图片：它们已经是能独立成立的 HTML，原样带走
+  if (classes.contains('cm-md-mermaid-ready')) return node.querySelector('svg')?.outerHTML ?? ''
+  // 公式（KaTeX）与图片已经能独立显示，保留其 HTML。
   if (classes.contains('cm-md-math') || classes.contains('cm-md-mermaid')) {
     return node.innerHTML
   }
@@ -299,6 +310,8 @@ function isCodeFenceEnd(line: HTMLElement): boolean {
 }
 
 function renderCode(lines: HTMLElement[]): string {
+  const failedDiagram = lines[0]?.querySelector('.cm-md-mermaid-failed > code')
+  if (failedDiagram) return `<pre><code>${escapeText(failedDiagram.textContent ?? '')}</code></pre>`
   // 选区只伸进了开头的围栏行：一行代码也没选，不交出一个空代码块
   if (lines.length === 1 && isCodeFenceStart(lines[0])) return ''
   // 第一行是首行围栏，最后一行是收尾围栏；若选区只截取内部几行，则不截断内容

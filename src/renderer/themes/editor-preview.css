@@ -194,8 +194,9 @@
 }
 
 /* 引用底色和代码块一样放在选区下方，不能直接画在文字行上。
- * 引用内的代码行也画引用的竖线和底色，代码块的深色底在 ::after 上，叠在它们之上。 */
-.cm-content .cm-md-blockquote::before {
+ * 引用内的代码行也画引用的竖线和底色，代码块的深色底在 ::after 上，叠在它们之上。
+ * 表格行的竖线由表格外框统一绘制，见表格一节。 */
+.cm-content .cm-md-blockquote:not(.cm-md-table-row, .cm-md-table-delimiter)::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -218,7 +219,7 @@
   border-left-color: transparent;
 }
 
-.cm-content .cm-md-blockquote.cm-md-quote-in-list::before {
+.cm-content .cm-md-blockquote.cm-md-quote-in-list:not(.cm-md-table-row, .cm-md-table-delimiter)::before {
   background: var(--quote-bands-in-list), var(--blockquote-bg, transparent);
 }
 
@@ -419,7 +420,7 @@
   padding-block: 0.25em;
 }
 
-/* 引用里的表格外框带着引用竖线，上下留白改用内边距，竖线才不会在表格上下断开 */
+/* 各层引用竖线由表格外框统一绘制。表格行的原点已经在引用内边距里面。 */
 .cm-content .cm-md-table-widget.cm-md-blockquote {
   margin-block: 0;
   padding-block: 0.25em;
@@ -431,6 +432,14 @@
   display: block;
   margin: 0;
   padding: 0;
+}
+
+/* 被表格包住的留白已由外框绘制引用线，子块只保留高度。 */
+.cm-content .cm-md-table-widget.cm-md-blockquote > .cm-md-block-space {
+  border-left: 0;
+}
+.cm-content .cm-md-table-widget.cm-md-blockquote > .cm-md-block-space::before {
+  content: none;
 }
 
 .cm-content .cm-md-table-row {
@@ -738,7 +747,8 @@ body.exporting .cm-cursorLayer,
 body.exporting .cm-selectionLayer,
 body.exporting .cm-selectionBackground,
 body.exporting .cm-content .cm-md-table-paragraph,
-body.exporting .cm-content .cm-md-frontmatter {
+body.exporting .cm-content .cm-md-frontmatter,
+body.exporting .cm-content .pele-zoom {
   display: none !important;
 }
 
@@ -755,16 +765,27 @@ body.exporting .cm-content .cm-md-frontmatter {
   /* 保留与正文相同的内边距；@page 的页边距在它之外。
    * 只移除编辑区最小高度，避免将文末编辑留白带成空白末页。 */
   body.paper #editor .cm-content { min-height: 0 !important; }
-  /* 纸面按内容重新分配列宽，不沿用屏幕的百分比。数字也参与换行后的
-   * min-content 计算，长数字不能再独占最小宽度，短编号由格子下限保护。 */
-  .cm-content .cm-md-table-widget { table-layout: auto; }
-  .cm-content .cm-md-table-cell { width: auto !important; }
+  /* 浏览器直接打印时也要放开编辑状态固定的列宽与数字折行。 */
+  .cm-content .cm-md-table-cell {
+    width: auto !important;
+    min-width: 0;
+    white-space: normal;
+  }
   .cm-content .cm-md-table-row { break-inside: avoid; }
   .cm-content .cm-md-table-header { display: table-header-group; break-after: avoid; }
   .cm-content .cm-md-table-header + .cm-md-table-delimiter + .cm-md-table-row { break-before: avoid; }
-  .cm-content .cm-md-table-number { white-space: normal; }
-  .cm-content .cm-md-table-token { white-space: nowrap; }
+}
 
+/* 静态图片和纸面不能横向滚动，按导出可用宽度重排表格。 */
+body.exporting #editor .cm-content .cm-md-table-widget {
+  container-type: inline-size;
+}
+body.exporting #editor .cm-content .cm-md-table-cell {
+  /* 短编号优先占到完整宽度，最多用掉本列的一份预算，宽表仍可折行。 */
+  width: auto !important;
+  min-width: min(var(--table-token-width, 0px), max(0px, 100cqw / var(--table-columns, 1) - 0.5em - 2px));
+  white-space: normal;
+  padding-inline: 0.25em;
 }
 
 /* ======= mermaid ======= */
@@ -772,7 +793,6 @@ body.exporting .cm-content .cm-md-frontmatter {
 .cm-content .cm-md-mermaid {
   display: block;
   text-align: center;
-  padding: 0.8em 0;
   color: var(--text-muted);
   font-size: 0.9em;
 
@@ -798,6 +818,11 @@ body.exporting .cm-content .cm-md-frontmatter {
   --pele-border: color-mix(in srgb, var(--code-block-text, var(--text-color)) 45%, var(--code-block-bg));
   --pele-accent: var(--link-color);
   --pele-radius: 6px;
+}
+
+.cm-content .cm-md-mermaid-surface,
+.cm-content .cm-md-mermaid-pending {
+  padding: 0.8em 0;
 }
 
 .cm-content .cm-md-mermaid svg {

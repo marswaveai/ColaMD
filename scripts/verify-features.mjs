@@ -48,6 +48,7 @@ function fixture() {
     '',
     '普通段落，含 **加粗**、*斜体*、~~删除线~~、`行内代码`、==高亮==、',
     '[链接文字](https://example.com/a) 和 [站内跳转](#一级标题)。',
+    '[相对链接](neighbor.html) 和 [普通文字](example-unsupported:sample)。',
     '',
     'NEEL 前半段的锚点。',
     '',
@@ -403,6 +404,8 @@ const MEASURE = `(() => {
         img: /<img[^>]+src/i.test(out),
         mermaid: q('.cm-md-mermaid-ready svg').some((svg) => out.includes(svg.outerHTML)),
         anchor: /<a[^>]+href/i.test(out),
+        safeLinks: out.includes('href="https://example.com/a"') && out.includes('href="#一级标题"') &&
+          out.includes('href="neighbor.html"') && out.includes('普通文字') && !out.includes('example-unsupported:'),
         list: /<ul>|<ol>/i.test(out),
         code: /<pre><code>/i.test(out),
         // 这段代码住在模板字符串里，反引号和反斜杠都得再转一层（下面 rgba 那条同理）
@@ -1574,6 +1577,7 @@ function main() {
         m.exportHtml.strong && m.exportHtml.em && m.exportHtml.anchor && m.exportHtml.list &&
         m.exportHtml.code && m.exportHtml.table && m.exportHtml.quote && m.exportHtml.heading,
         `strong=${m.exportHtml.strong} em=${m.exportHtml.em} a=${m.exportHtml.anchor} ul=${m.exportHtml.list} pre=${m.exportHtml.code} table=${m.exportHtml.table} quote=${m.exportHtml.quote} h1=${m.exportHtml.heading}`)
+      check('导出的 HTML 保留网页、锚点和相对链接，未知协议只保留文字', m.exportHtml.safeLinks)
       check('导出的 HTML 代码块不残留收尾反引号', m.exportHtml.codeFenceFree === true, 'pre code 里无 ``` 残留')
       // #199：块级 widget 不能用上下外边距占位，且屏幕上每一行的位置必须等于 CodeMirror
       // 记的位置，否则鼠标点正文时光标落到下一行。

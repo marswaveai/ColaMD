@@ -30,6 +30,7 @@ import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRan
 import { inlineMathClickOffset } from './inline-math-click'
 import { QUOTE_PREFIX_RE, countQuotes, expandIndent, isEmptyListCode, parseListLine } from './list-model'
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
+import { mermaidFenceBody } from './mermaid-fence'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteDefinitions, footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
@@ -534,7 +535,7 @@ function isActiveRange(_state: EditorState, _from: number, _to: number): boolean
  */
 function isBlockActive(state: EditorState, from: number, to: number): boolean {
   const sel = state.selection.main
-  return sel.from >= from && sel.to <= to
+  return !exportingCleanly(state) && sel.from >= from && sel.to <= to
 }
 
 // ─── 公式 ────────────────────────────────────────────────────────────────────
@@ -658,8 +659,7 @@ function collectMath(
     const opening = state.doc.sliceString(range.from, range.from + 2)
     const delim = opening === '$$' || opening[0] === '\\' ? 2 : 1
     const inlineMath = range.block ? undefined : { delim }
-    if (!exportingCleanly(state) && (range.block ? isBlockActive(state, range.from, range.to)
-        : isInlineMathActive(state, range.from, range.to))) {
+    if (range.block ? isBlockActive(state, range.from, range.to) : isInlineMathActive(state, range.from, range.to)) {
       // 公式源码不能再被 Markdown 的强调、链接等行内装饰遮住。
       if (!range.block) for (let i = ranges.length - 1; i >= 0; i--) {
         const item = ranges[i]
@@ -903,17 +903,17 @@ function collectTaskItems(state: EditorState, ranges: DecorationRange[], front: 
  * 失败就把代码块原样留着——图是锦上添花，代码是用户写的东西。
  */
 class MermaidWidget extends WidgetType {
-  constructor(readonly code: string, readonly key: string, readonly from: number, readonly to: number) {
+  constructor(readonly code: string, readonly from: number, readonly to: number) {
     super()
   }
 
   eq(other: MermaidWidget): boolean {
-    return other.key === this.key && other.from === this.from && other.to === this.to
+    return other.code === this.code && other.from === this.from && other.to === this.to
   }
 
   toDOM(): HTMLElement {
     const wrap = document.createElement('div')
-    wrap.className = 'cm-md-mermaid'
+    wrap.className = 'cm-md-mermaid cm-md-mermaid-pending'
     withSourceRange(wrap, this.from, this.to)
     wrap.textContent = isChinese() ? '图表渲染中…' : 'Rendering diagram…'
 
@@ -924,17 +924,22 @@ class MermaidWidget extends WidgetType {
     // （2026-09-26 用户报的「线条和背景色太接近」）。现在没有「挑一套」这回事了。
     void renderMermaid(this.code)
       .then((svg) => {
-        wrap.innerHTML = svg
-        wrap.classList.add('cm-md-mermaid-ready')
+        const surface = document.createElement('div')
+        surface.className = 'cm-md-mermaid-surface'
+        surface.innerHTML = svg
+        wrap.replaceChildren(surface)
+        wrap.classList.replace('cm-md-mermaid-pending', 'cm-md-mermaid-ready')
         // 画不下的图（被 max-width 压窄了）才真出得来控件（#129）
-        attachDiagramZoom(wrap)
+        attachDiagramZoom(wrap, surface)
         // 图比占位高，块高变了：不重新量，下面几行的坐标就全偏（#199）
         remeasureAfterDraw()
       })
       .catch(() => {
         // 画不出来就退回代码块，绝不吞掉用户的图
-        wrap.textContent = '```mermaid\n' + this.code + '\n```'
-        wrap.classList.add('cm-md-mermaid-failed')
+        const code = document.createElement('code')
+        code.textContent = this.code
+        wrap.replaceChildren('```mermaid\n', code, '\n```')
+        wrap.classList.replace('cm-md-mermaid-pending', 'cm-md-mermaid-failed')
         remeasureAfterDraw()
       })
     return wrap
@@ -971,31 +976,25 @@ const POINTER_EVENTS = new Set([
 
 function collectMermaid(
   state: EditorState,
-  text: string,
   ranges: DecorationRange[],
   front: Range | null,
   zones: ActiveZone[],
-): void {
+): ReadonlySet<number> {
+  const replacements = new Set<number>()
   iterateContent(state, front, (node) => {
-      if (node.name !== 'FencedCode') return
-      // 第一行是 ```mermaid 才画
-      const firstLineEnd = text.indexOf('\n', node.from)
-      if (firstLineEnd === -1) return
-      const opening = text.slice(node.from, firstLineEnd).trim()
-      if (!/^(`{3,}|~{3,})\s*mermaid\s*$/.test(opening)) return
-      // 去掉开头的 ```mermaid 行与结尾的 ```
-      const bodyStart = firstLineEnd + 1
-      const lastLineStart = text.lastIndexOf('\n', node.to - 1)
-      const code = text.slice(bodyStart, lastLineStart === -1 ? node.to : lastLineStart)
-      if (!code.trim()) return
-      zones.push({ from: node.from, to: node.to, kind: 'block' })
-      if (isBlockActive(state, node.from, node.to)) return
-      ranges.push({
-        from: node.from,
-        to: node.to,
-        deco: Decoration.replace({ widget: new MermaidWidget(code, `${node.from}:${code.length}`, node.from, node.to) }),
-      })
+    if (node.name !== 'FencedCode') return
+    const code = mermaidFenceBody(node.node, (from, to) => state.sliceDoc(from, to))
+    if (!code) return
+    zones.push({ from: node.from, to: node.to, kind: 'block' })
+    if (isBlockActive(state, node.from, node.to)) return
+    replacements.add(node.from)
+    ranges.push({
+      from: node.from,
+      to: node.to,
+      deco: Decoration.replace({ widget: new MermaidWidget(code, node.from, node.to) }),
+    })
   })
+  return replacements
 }
 
 // ─── 属性区（YAML frontmatter）─────────────────────────────────────────────────
@@ -1557,7 +1556,7 @@ function collectBlocks(
  */
 const URL_STOP = /[\u2E80-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/
 
-function collectInline(state: EditorState, ranges: DecorationRange[], front: Range | null): void {
+function collectInline(state: EditorState, ranges: DecorationRange[], front: Range | null, mermaid: ReadonlySet<number>): void {
   iterateContent(state, front, (node) => {
       const from = node.from
       const to = node.to
@@ -1588,10 +1587,7 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
         case 'CodeMark': {
           const fence = node.node.parent
           // 整块 Mermaid 替换与围栏空替换同起点时，增量更新会只留下空块。
-          if (node.name === 'CodeMark' && fence?.name === 'FencedCode' &&
-              !isBlockActive(state, fence.from, fence.to) &&
-              /^(`{3,}|~{3,})\s*mermaid\s*$/.test(state.doc.sliceString(fence.from, state.doc.lineAt(fence.from).to).trim()) &&
-              codeInsideFence(state, fence).trim()) break
+          if (node.name === 'CodeMark' && fence?.name === 'FencedCode' && mermaid.has(fence.from)) break
           ranges.push({ from, to, deco: active ? MARK({ class: 'cm-md-marker' }) : hide(from, to) })
           break
         }
@@ -1647,7 +1643,7 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
 // 页码写成行装饰的类名（`cm-md-page-N`），而不是让放映层去数 DOM 的第几个孩子：
 // CM6 会往正文里插 gap 元素，序号对不上；而 `---` 在代码块里不是 HorizontalRule，
 // 用语法树判断也就不会把代码块里的分隔线当成分页。
-// 每页的第一行额外带 `cm-md-page-start`，导出时靠它插分页符。
+// 每页的第一行额外带 `cm-md-page-start` 供放映定位。打印以保留下来的首个块为准。
 export const PAGE_CLASS_PREFIX = 'cm-md-page-'
 export const PAGE_START_CLASS = 'cm-md-page-start'
 
@@ -1739,10 +1735,10 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   collectHTML(state, ranges, front, zones)
   collectImages(state, ranges, front)
   collectPages(state, ranges, front)
-  collectInline(state, ranges, front)
+  const mermaid = collectMermaid(state, ranges, front, zones)
+  collectInline(state, ranges, front, mermaid)
   collectFrontmatter(state, ranges, front, zones)
   collectTaskItems(state, ranges, front)
-  collectMermaid(state, text, ranges, front, zones)
   collectHighlight(state, text, ranges, excluded, tableBounds.tables, tableBounds.cells)
   // 公式放最后：它覆盖区间，其它装饰不该插进它里面
   collectMath(state, mathRanges, ranges, zones)

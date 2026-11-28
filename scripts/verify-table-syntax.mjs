@@ -9,7 +9,7 @@ const root = new URL('..', import.meta.url).pathname
 const dir = mkdtempSync(join(tmpdir(), 'colamd-table-syntax-'))
 try {
   await build({
-    stdin: { contents: `export { markdownParser, createState } from './src/renderer/editor/state'; export { parseMarkdownForWord } from './src/main/markdown-for-word'; export { findTextMatches, replaceTextMatches } from './src/renderer/editor/table-editing'; export { tableCodeSpans } from './src/shared/markdown-tables'; export { parser, GFM } from '@lezer/markdown'`, resolveDir: root, loader: 'ts' },
+    stdin: { contents: `export { markdownParser, createState } from './src/renderer/editor/state'; export { parseMarkdownForWord } from './src/shared/markdown-for-word'; export { findTextMatches, replaceTextMatches } from './src/renderer/editor/table-editing'; export { tableCodeSpans } from './src/shared/markdown-tables'; export { parser, GFM } from '@lezer/markdown'`, resolveDir: root, loader: 'ts' },
     bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'parser.mjs'), logLevel: 'silent',
   })
   const { markdownParser, parseMarkdownForWord, createState, findTextMatches, replaceTextMatches, tableCodeSpans, parser, GFM } = await import(pathToFileURL(join(dir, 'parser.mjs')))

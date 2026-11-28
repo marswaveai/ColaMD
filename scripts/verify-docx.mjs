@@ -33,7 +33,12 @@ function check(name, ok, detail = '') {
 // 主进程模块 import 了 electron（nativeImage）。这个脚本在纯 node 里跑，给一个桩：
 // 代码块那条路径根本不碰图片，桩只需要存在。
 const stub = join(WORK, 'electron-stub.cjs')
-writeFileSync(stub, 'module.exports = { nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }), createFromPath: () => ({ isEmpty: () => true }) } }\n')
+writeFileSync(stub, `module.exports = { nativeImage: {
+  createFromDataURL: (url) => ({ isEmpty: () => false, getSize: () => ({ width: 40, height: 16 }),
+    toPNG: () => Buffer.from(url.split(',')[1], 'base64') }),
+  createFromPath: () => ({ isEmpty: () => true }),
+} }
+`)
 const bundle = join(WORK, 'docx-export.cjs')
 execFileSync('npx', ['esbuild', join(APP, 'src/main/docx-export.ts'), '--bundle', '--platform=node',
   '--format=cjs', `--alias:electron=${stub}`, `--outfile=${bundle}`, '--log-level=error'], { cwd: APP })
@@ -79,9 +84,8 @@ check('代码字体按平台选（macOS 是 Menlo）', codeSlots.every((slot) =>
 // 2. 换行：每行代码之间要有一个 <w:br/>，不能只有一个塞着 \n 的 <w:t>
 const breaks = (xml.match(/<w:br\/>/g) ?? []).length
 const codeLines = CODE.split('\n').length
-const quoteBreaks = 1
-check('代码块每行之间是 <w:br/>，不是自动折行', breaks === codeLines - 1 + quoteBreaks,
-  `<w:br/> ${breaks} 个，期望 ${codeLines - 1 + quoteBreaks}`)
+check('代码块每行之间是 <w:br/>，不是自动折行', breaks === codeLines - 1,
+  `<w:br/> ${breaks} 个，期望 ${codeLines - 1}`)
 check('代码里没有塞进 <w:t> 的换行符', !/<w:t[^>]*>[^<]*\n[^<]*<\/w:t>/.test(xml))
 
 // 3. 对齐与拼写检查：代码段落显式左对齐，变量名不带红波浪线
@@ -91,8 +95,59 @@ check('代码里的空格保留（xml:space）', /<w:t xml:space="preserve">\s{2
 
 // 4. 内容不丢
 check('中文注释保留', xml.includes('值'))
-check('引用两段都在，且没有挤成一段', xml.includes('引用第一段') && xml.includes('引用第二段'))
+const paragraphs = (value) => value.match(/<w:p(?: [^>]*)?>[\s\S]*?<\/w:p>/g) ?? []
+check('引用两段各占一个 Word 段落',
+  paragraphs(xml).some(p => p.includes('引用第一段') && !p.includes('引用第二段')) &&
+  paragraphs(xml).some(p => p.includes('引用第二段') && !p.includes('引用第一段')))
+
+const quotedSource = [
+  '> 外层前文', '>', '> > 内层前文', '> >', '> > ```', '> > 代码第一行', '> > 代码第二行',
+  '> > ```', '> >', '> > - 引用列表项', '> >', '> > | 引用表头 |', '> > | --- |',
+  '> > | 引用表格数据 |', '>', '> 外层后文',
+].join('\n')
+const quotedPath = join(WORK, 'quoted.docx')
+writeFileSync(quotedPath, await markdownToDocx({ content: quotedSource, sourcePath: null }))
+const quotedXml = execFileSync('unzip', ['-p', quotedPath, 'word/document.xml']).toString('utf8')
+const quotedText = ['外层前文', '内层前文', '代码第一行', '代码第二行', '引用列表项', '引用表头', '引用表格数据', '外层后文']
+check('引用里的子引用、代码、列表与表格全部按顺序输出',
+  quotedText.every((text, i) => quotedXml.indexOf(text) >= 0 && (i === 0 || quotedXml.indexOf(text) > quotedXml.indexOf(quotedText[i - 1]))))
+check('嵌套引用的正文保留更深的缩进',
+  paragraphs(quotedXml).some(p => p.includes('外层前文') && p.includes('w:left="720"')) &&
+  paragraphs(quotedXml).some(p => p.includes('内层前文') && p.includes('w:left="1440"')))
+const tableSize = (tag) => Number(quotedXml.match(new RegExp(`<w:${tag} w:type="dxa" w:w="(\\d+)"`))?.[1])
+const pageWidth = Number(quotedXml.match(/<w:pgSz w:w="(\d+)"/)?.[1])
+const marginTag = quotedXml.match(/<w:pgMar [^>]+>/)?.[0] ?? ''
+const marginWidth = [...marginTag.matchAll(/ w:(?:left|right)="(\d+)"/g)]
+  .reduce((width, margin) => width + Number(margin[1]), 0)
+check('引用表格缩进后右框仍在正文列内',
+  tableSize('tblInd') === 1440 && tableSize('tblW') + tableSize('tblInd') === pageWidth - marginWidth)
 check('标题保留', xml.includes('导出验证'))
+
+const quotePrefix = '> '.repeat(21)
+const deepQuotePath = join(WORK, 'deep-quote.docx')
+const deepQuoteSource = [
+  'DEEP_START', '', quotePrefix + 'DEEP_QUOTED_TEXT', quotePrefix.trimEnd(),
+  quotePrefix + '- DEEP_LIST_TEXT', quotePrefix.trimEnd(),
+  quotePrefix + '![DEEP_IMAGE_ALT](percent%.png)', '', 'DEEP_END',
+].join('\n')
+writeFileSync(deepQuotePath, await markdownToDocx({ content: deepQuoteSource, sourcePath: join(WORK, 'source.md') }))
+const deepQuoteXml = execFileSync('unzip', ['-p', deepQuotePath, 'word/document.xml']).toString('utf8')
+const deepBlocks = paragraphs(deepQuoteXml).filter(p => /DEEP_(QUOTED|LIST)_TEXT/.test(p))
+check('深引用及内部列表保留至少半栏可用宽度', deepBlocks.length === 2 && deepBlocks.every(p => {
+  const left = Number(p.match(/<w:ind w:left="(\d+)"/)?.[1])
+  return left > 1440 && left <= (pageWidth - marginWidth) / 2
+}))
+check('畸形相对图片路径保留替代文字，文档仍完整',
+  ['DEEP_START', '[DEEP_IMAGE_ALT]', 'DEEP_END'].every(text => deepQuoteXml.includes(text)))
+
+for (const tabs of ['', '\t\t\t']) {
+  const path = join(WORK, 'empty-child.docx')
+  writeFileSync(path, await markdownToDocx({ content: `\n1. 测试\n   1. ${tabs}`, sourcePath: null }))
+  const items = paragraphs(execFileSync('unzip', ['-p', path, 'word/document.xml']).toString('utf8'))
+  check(`父项和空子项分别输出为两段（${tabs.length} 个制表符）`,
+    items.length === 2 && items[0].includes('w:left="360"') && items[0].includes('>测试</w:t>') &&
+    items[1].includes('w:left="720"') && items[1].includes('>1. </w:t>'))
+}
 
 // 5. 列表项以表格或代码开头时，后面的段落不能被提到它们前面
 const listFixture = [
@@ -116,6 +171,33 @@ const at = (text) => listXml.indexOf(text)
 check('列表项里表格在后续段落之前', at('表头甲') >= 0 && at('表头甲') < at('表格后的段落'), `表格 ${at('表头甲')} 段落 ${at('表格后的段落')}`)
 check('列表项里代码在后续段落之前', at('代码行') >= 0 && at('代码行') < at('代码后的段落'), `代码 ${at('代码行')} 段落 ${at('代码后的段落')}`)
 check('以段落开头的项仍和符号同一行', /• <\/w:t>(?:(?!<\/w:p>).)*普通项文字/s.test(listXml))
+check('列表内代码、表格与续段保留所属列表层级',
+  paragraphs(listXml).filter(p => /代码行|代码后的段落|表格后的段落/.test(p)).every(p => p.includes('w:left="360"')) &&
+  /<w:tblInd w:type="dxa" w:w="360"/.test(listXml))
+
+const diagram = 'graph TD\nA --> B'
+const diagramPath = join(WORK, 'diagram.docx')
+const diagramSource = [
+  '紧贴图前正文', '```mermaid', ...diagram.split('\n'), '```', '紧贴图后正文', '',
+  '图前正文', '> > ```mermaid', ...diagram.split('\n').map(line => `> > ${line}`), '> > ```',
+  '图后正文', '', '- ```mermaid', ...diagram.split('\n').map(line => `  ${line}`), '  ```',
+  '', '```mermaid', 'FAILED_DIAGRAM', '```', '文末',
+].join('\n')
+const png = 'iVBORw0KGgoAAAANSUhEUgAAACgAAAAQCAIAAAD98h51AAAAKElEQVR4nGNQSPrPMApGwYgV43DROFw0DheNw0XjcNE4XDQOFw1iCwBp5PM5wdr0PgAAAABJRU5ErkJggg=='
+writeFileSync(diagramPath, await markdownToDocx({
+  content: diagramSource, sourcePath: null, images: { [diagram]: `data:image/png;base64,${png}` },
+}))
+const diagramXml = execFileSync('unzip', ['-p', diagramPath, 'word/document.xml']).toString('utf8')
+const diagramParagraphs = paragraphs(diagramXml)
+const imageParagraphs = diagramParagraphs.filter(p => p.includes('<w:drawing>'))
+check('用图表替换围栏块，保留相邻正文和引用与列表层级', imageParagraphs.length === 3 &&
+  imageParagraphs[1].includes('w:left="1440"') && imageParagraphs[2].includes('w:left="360"') &&
+  diagramParagraphs[0]?.includes('紧贴图前正文') && diagramParagraphs[2]?.includes('紧贴图后正文') &&
+  diagramParagraphs[3]?.includes('图前正文') && diagramParagraphs[5]?.includes('图后正文'))
+check('没有图表的代码围栏和后续正文保留',
+  diagramParagraphs.at(-2)?.includes('FAILED_DIAGRAM') && diagramParagraphs.at(-1)?.includes('文末'))
+
+
 
 // 6. 表头：首行标为 Word 标题行（跨页重复）并加粗，数据行不加粗
 const tablePath = join(WORK, 'table.docx')
