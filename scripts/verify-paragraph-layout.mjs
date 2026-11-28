@@ -24,9 +24,9 @@ function check(name, actual, expected = true) {
 const require = createRequire(import.meta.url)
 const { Compartment, EditorState, StateEffect, StateField, Text } = require('@codemirror/state')
 const { markdown } = require('@codemirror/lang-markdown')
-const { GFM } = require('@lezer/markdown')
+const { history, undo, redo } = require('@codemirror/commands')
 const { syntaxTree, ensureSyntaxTree } = require('@codemirror/language')
-const { BlockWrapper, EditorView } = require('@codemirror/view')
+const { BlockWrapper, EditorView, keymap } = require('@codemirror/view')
 const refresh = StateEffect.define()
 let mathScans = 0
 function loadSource(path, extra = '') {
@@ -34,30 +34,45 @@ function loadSource(path, extra = '') {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
   vm.runInThisContext(`(function(require,exports){${code}\n})`)((name) => {
-    if (name === './live-preview') return { decorationsRefreshEffect: refresh }
-    if (name === './math-scan') {
+    if (name === './math-scan' && path.endsWith('/paragraph-layout.ts')) {
       const math = loadSource('src/renderer/editor/math-scan.ts')
       return { ...math, scanMath: (...args) => { mathScans++; return math.scanMath(...args) } }
     }
-    if (name === './list-model') return loadSource('src/renderer/editor/list-model.ts')
+    if (name.startsWith('.')) return loadSource(join(path, '..', name + '.ts'))
     return require(name)
   }, exports)
   return exports
 }
 const { buildLayout, paragraphLayoutField, visibleSelection } = loadSource('src/renderer/editor/paragraph-layout.ts',
   '\nexport { buildLayout, paragraphLayoutField, visibleSelection }')
-const language = markdown({ extensions: [GFM] })
+const { markdownBase } = loadSource('src/renderer/editor/state.ts', '\nexport { markdownBase }')
+const language = markdown({ base: markdownBase, addKeymap: false })
+{
+  const { listInput } = loadSource('src/renderer/editor/list-input.ts')
+  const doc = '- 甲\n\n  乙'
+  const state = EditorState.create({ doc, selection: { anchor: doc.length },
+    extensions: [language, listInput, EditorState.readOnly.of(true)] })
+  const enter = state.facet(keymap).flat().find(binding => binding.key === 'Enter')
+  check('只读列表续段按 Enter 放行且不修改文档', enter.run({ state, dispatch: () => assert.fail('只读回车尝试修改文档') }), false)
+}
 function snapshot(layout) {
   const ranges = set => {
     const result = []
     for (let c = set.iter(); c.value; c.next()) {
       const { widget, ...spec } = c.value.spec
-      result.push([c.from, c.to, spec, widget ? [widget.constructor.name, widget.heading ?? null] : null])
+      result.push([c.from, c.to, spec, widget ? [widget.constructor.name, widget.heading ?? null, widget.quoted ?? null] : null])
     }
     return result.sort((a, b) => a[0] - b[0] || a[1] - b[1] || JSON.stringify(a).localeCompare(JSON.stringify(b)))
   }
+  const list = set => {
+    const result = []
+    for (let c = set.iter(); c.value; c.next()) result.push([c.from, c.to, c.value])
+    return result
+  }
   return JSON.parse(JSON.stringify({ decorations: ranges(layout.decorations), atomic: ranges(layout.atomic),
-    gaps: layout.gaps, blocks: layout.blocks, protected: layout.protected, cursorRanges: layout.cursorRanges }))
+    gaps: list(layout.gaps).map(([from, right, mark]) => ({ from, to: from + mark.hidden, right })),
+    blocks: list(layout.blocks).map(([from, to, mark]) => ({ from, to, contentFrom: from + mark.content, heading: mark.heading, prose: mark.prose })),
+    protected: layout.protected, cursorRanges: list(layout.atomic).map(([from, to]) => ({ from, to })) }))
 }
 function equivalent(state, label) {
   assert.deepEqual(snapshot(state.field(paragraphLayoutField)), snapshot(buildLayout(state)), label)
@@ -71,6 +86,9 @@ const fixtures = [
   '## 标题\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | `$x$` |\n\n<div>HTML</div>\n\n[x]: /url\n\n末段\n',
   '说明\n\n-\t\n\n1.\t\n\n-\n\n- 真列表\n\n-\tx\n  - 子项\n\n末段',
   // 引用、列表内部的分隔：两段之间、三个空行起的空段、引用开头和末尾的空 `>`、嵌套与表格。
+  // 多段嵌套的长容器：改动落在容器中间时只重排容器里的几块，前后都有没碰到的块。
+  Array.from({ length: 4 }, (_, i) => `> 引${i}\n>\n> - 项${i}\n>\n>   续${i}\n>\n>   > 内${i}\n>   >\n>   > 内二\n>\n> 尾${i}`).join('\n\n')
+    + '\n\n' + Array.from({ length: 4 }, (_, i) => `- 项${i}\n\n  续${i}\n\n  > 引${i}\n  >\n  > 二\n\n  - 子${i}\n\n    子续`).join('\n\n'),
   '> 甲\n>\n> 乙\n>\n>\n>\n> 丙\n>\n> \n\n后文',
   '> \n>\n> 首段\n\n- 甲\n\n  乙\n\n- 丙\n\n  - 子\n\n  - 子二\n',
   '> - 甲\n>\n>   乙\n>\n> > 内\n> >\n> > 内二\n>\n> 末\n',
@@ -96,7 +114,8 @@ for (const [index, fixture] of fixtures.entries()) {
   check('增量与全量对拍：编辑序列 ' + index, true)
 }
 // 引用、列表的边界最容易漏算增量：在小文档的每个位置插入或删除一个字，增量结果都要和全量一致。
-for (const fixture of ['> 甲\n', '> 甲\n>\n> ', '> 甲\n>\n> 乙\n\n后', '- 甲\n\n  乙\n\n- 丙', '> > 内\n>\n> 外']) {
+for (const fixture of ['> 甲\n', '> 甲\n>\n> ', '> 甲\n>\n> 乙\n\n后', '- 甲\n\n  乙\n\n- 丙', '> > 内\n>\n> 外',
+  '- 甲\n\n  > \n\n- 乙', '- > 甲\n>\n>\n> 乙']) {
   for (let pos = 0; pos <= fixture.length; pos++) {
     for (const edit of ['>', '\n>', '\n> ', '\n', ' ', 'x', '']) {
       if (!edit && pos === fixture.length) continue
@@ -108,29 +127,44 @@ for (const fixture of ['> 甲\n', '> 甲\n>\n> ', '> 甲\n>\n> 乙\n\n后', '- �
 }
 check('容器边界逐位编辑与全量对拍', true)
 {
-  // 容器内部的块和顶层段落走同一套增量排版：在长列表、长引用里打字只重排碰到的几块。
-  // 只量排版：同一串按键各跑一遍不带排版的，扣掉解析。取三次里最小的，避开机器抖动。
-  const perKey = (doc, layout) => {
-    let best = Infinity
+  let state = EditorState.create({ doc: '- > 甲\n>\n>\n> 乙', selection: { anchor: 2 },
+    extensions: [language, paragraphLayoutField, visibleSelection, history()] })
+  const view = { get state() { return state }, dispatch: tr => { state = tr.state } }
+  state = state.update({ changes: { from: 1, to: 2 }, selection: { anchor: 1 }, userEvent: 'delete.backward' }).state
+  equivalent(state, '列表变正文后重排跨过块边界的引用分隔')
+  check('跨块分隔中的鼠标落点与重开一致', state.update({ selection: { anchor: 7 }, userEvent: 'select.pointer' }).state.selection.main.head, 6)
+  assert.ok(undo(view))
+  equivalent(state, '撤销后跨块分隔与全量一致')
+  assert.ok(redo(view))
+  equivalent(state, '重做不会重复添加空段装饰')
+  check('撤销和重做跨块分隔与全量对拍', true)
+}
+{
+  // 容器内部的块和顶层段落走同一套增量排版：在长文、长列表、长引用里打字只重排改动附近。
+  // 排版字段前后各放一个计时字段，只量排版这一步；和同一份文档整份重排一次比。取三次里最小的。
+  let started = 0, spent = 0
+  const before = StateField.define({ create: () => 0, update: () => { started = performance.now(); return 0 } })
+  const after = StateField.define({ create: () => 0, update: () => { spent += performance.now() - started; return 0 } })
+  const measure = (name, doc) => {
+    let perKey = Infinity, rebuild = Infinity
     for (let round = 0; round < 3; round++) {
-      let long = EditorState.create({ doc, extensions: layout ? [language, paragraphLayoutField] : [language] })
+      let long = EditorState.create({ doc, extensions: [language, before, paragraphLayoutField, after] })
       ensureSyntaxTree(long, long.doc.length, 10000)
       long = long.update({}).state
+      const begin = performance.now()
+      buildLayout(long)
+      rebuild = Math.min(rebuild, performance.now() - begin)
       for (let i = 0; i < 5; i++) long = long.update({ changes: { from: 4 + i, insert: '字' } }).state
-      const started = performance.now()
+      spent = 0
       for (let i = 0; i < 40; i++) long = long.update({ changes: { from: 10 + i, insert: '字' } }).state
-      best = Math.min(best, (performance.now() - started) / 40)
+      perKey = Math.min(perKey, spent / 40)
     }
-    return best
+    console.log(`${name}：每键排版 ${perKey.toFixed(3)}ms，整份重排 ${rebuild.toFixed(2)}ms`)
+    check(`${name}每键排版不到整份重排的二十分之一`, perKey < rebuild / 20)
   }
-  const layoutCost = doc => Math.max(0, perKey(doc, true) - perKey(doc, false))
-  const plain = layoutCost(Array.from({ length: 6000 }, (_, i) => `第 ${i} 段`).join('\n\n'))
-  const list = layoutCost(Array.from({ length: 3000 }, (_, i) => `- 第 ${i} 项\n\n  续段 ${i}`).join('\n\n'))
-  const quote = layoutCost(Array.from({ length: 6000 }, (_, i) => `> 第 ${i} 段`).join('\n>\n'))
-  console.log(`六千块每键排版（不含解析）：正文 ${plain.toFixed(2)}ms，松散列表 ${list.toFixed(2)}ms，引用 ${quote.toFixed(2)}ms`)
-  // 松散列表每项多一层 ListItem，部分数是正文的一倍半；整份重排时是正文的十倍以上。
-  check('长松散列表每键排版不超过同样块数正文的 2 倍', list < plain * 2)
-  check('长引用每键排版不超过同样块数正文的 2 倍', quote < plain * 2)
+  measure('六千段正文', Array.from({ length: 6000 }, (_, i) => `第 ${i} 段`).join('\n\n'))
+  measure('三千项松散列表', Array.from({ length: 3000 }, (_, i) => `- 第 ${i} 项\n\n  续段 ${i}`).join('\n\n'))
+  measure('六千段引用', Array.from({ length: 6000 }, (_, i) => `> 第 ${i} 段`).join('\n>\n'))
 }
 // 标记后不是空格的「列表」屏幕上是普通文字，按正文处理；只要有一行真画成列表，整块就是列表。
 for (const [doc, prose] of [
@@ -138,7 +172,7 @@ for (const [doc, prose] of [
   ['- 甲', false], ['1. 甲', false], ['- ', false], ['-\t甲\n- 乙', false], ['-\tx\n  - 子项', false],
 ]) {
   const state = EditorState.create({ doc: '说明\n\n' + doc, extensions: [language, paragraphLayoutField] })
-  const block = state.field(paragraphLayoutField).blocks.at(-1)
+  const block = snapshot(state.field(paragraphLayoutField)).blocks.at(-1)
   check(`${JSON.stringify(doc)} ${prose ? '按正文' : '按列表'}`, block.prose, prose)
 }
 
@@ -171,22 +205,39 @@ check('无文档变更的解析推进实际更换语法树', syntaxTree(partial)
 equivalent(partial, '后台解析推进')
 check('后台解析推进与全量对拍', true)
 const retainedLayout = partial.field(paragraphLayoutField)
-const retained = retainedLayout.parts[10].layout
 partial = partial.update({ effects: refresh.of(null) }).state
-check('刷新效果保留未变块的装饰集合', partial.field(paragraphLayoutField).parts[10].layout === retained)
 equivalent(partial, '刷新效果')
 check('同树刷新直接复用整份布局', partial.field(paragraphLayoutField) === retainedLayout)
 const wrapperCompartment = new Compartment()
-let wrappedTable = EditorState.create({ doc: '前文\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | 数 |',
+let wrappedTable = EditorState.create({ doc: '编辑这里\n\n前文\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | 数 |',
   extensions: [language, paragraphLayoutField, wrapperCompartment.of([])] })
-const tableSpace = state => snapshot(state.field(paragraphLayoutField)).decorations.find(item => item[3]?.[0] === 'BlockSpace')[2].block
+const tableSpace = state => {
+  const decorations = state.field(paragraphLayoutField).decorations
+  for (const cursor = decorations.iter(); cursor.value; cursor.next()) {
+    if (cursor.value.spec.widget?.constructor.name === 'BlockSpace') return cursor.value
+  }
+}
 const tableNode = syntaxTree(wrappedTable).topNode.lastChild
-const wrapper = BlockWrapper.set([BlockWrapper.create({ tagName: 'div' }).range(tableNode.from, tableNode.to)])
+const wrapperAt = (from, to) => BlockWrapper.set([BlockWrapper.create({ tagName: 'div' }).range(from, to)])
+const wrapper = wrapperAt(tableNode.from, tableNode.to)
 wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(EditorView.blockWrappers.of(wrapper)) }).state
-check('加入行包装后留白保持独立', tableSpace(wrappedTable))
+check('加入行包装后留白保持独立', tableSpace(wrappedTable).spec.block)
 equivalent(wrappedTable, '加入行包装')
+const originalSpace = tableSpace(wrappedTable)
+wrappedTable = wrappedTable.update({
+  changes: { from: 2, insert: '字' },
+  effects: wrapperCompartment.reconfigure(EditorView.blockWrappers.of(wrapperAt(tableNode.from + 1, tableNode.to + 1))),
+}).state
+check('正文编辑平移行包装时复用表格留白', tableSpace(wrappedTable) === originalSpace)
+equivalent(wrappedTable, '平移行包装')
+wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(
+  EditorView.blockWrappers.of(wrapperAt(0, wrappedTable.doc.line(2).from))) }).state
+check('行包装数量相同但换了范围，仍重新计算表格留白', !tableSpace(wrappedTable).spec.block)
+equivalent(wrappedTable, '行包装移动到别的块')
+wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(
+  EditorView.blockWrappers.of(wrapperAt(tableNode.from + 1, tableNode.to + 1))) }).state
 wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure([]) }).state
-check('撤去行包装后恢复共用行盒', !tableSpace(wrappedTable))
+check('撤去行包装后恢复共用行盒', !tableSpace(wrappedTable).spec.block)
 equivalent(wrappedTable, '撤去行包装')
 
 // 普通编辑的过滤器直接复用事务，不应把已经求值的状态再构建一次。
@@ -213,14 +264,14 @@ for (const fixture of fixtures) {
     const event = step % 2 ? 'input.type' : 'delete.backward'
     const spec = { changes: { from, to, insert }, selection: { anchor: head }, userEvent: event }
     const unfiltered = state.update({ ...spec, filter: false })
-    const full = buildLayout(unfiltered.state)
+    const full = snapshot(buildLayout(unfiltered.state))
     const gap = full.cursorRanges.find(item => head > item.from && head < item.to)
     const before = unfiltered.changes.mapPos(state.selection.main.head)
     const backward = unfiltered.docChanged ? head < before || head === before && event === 'delete.backward'
       : full.gaps.some(item => head > item.from && head <= item.to)
     const expected = gap ? [backward ? gap.from : gap.to, backward ? -1 : 1] : [head, 0]
     const actual = state.update(spec).state.selection.main
-    assert.deepEqual([actual.head, actual.assoc], expected, JSON.stringify({ fixture, spec, full: snapshot(full) }))
+    assert.deepEqual([actual.head, actual.assoc], expected, JSON.stringify({ fixture, spec, full }))
   }
 }
 check('编辑选区与全量过滤对拍：840 次', true)

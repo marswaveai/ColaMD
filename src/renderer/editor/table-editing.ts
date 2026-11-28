@@ -1,4 +1,4 @@
-import { type SelectionRange, Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type ChangeSpec, type Line, type Range, type TransactionSpec } from '@codemirror/state'
+import { type SelectionRange, Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, Transaction, type ChangeSpec, type Line, type Range, type TransactionSpec } from '@codemirror/state'
 import { BlockWrapper, Decoration, EditorView, ViewPlugin, WidgetType, keymap, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { invertedEffects, isolateHistory, redo, selectAll, undo } from '@codemirror/commands'
@@ -8,7 +8,7 @@ import { isChinese } from '../ui-language'
 import { decorationsRefreshEffect, linkTextRange, livePreviewField } from './live-preview'
 import { unpairedBackticks, tableCodeSpans, tablePipes } from '../../shared/markdown-tables'
 import { markdownParser } from './state'
-import { hiddenRangeAt, moveVerticallyVisible } from './paragraph-layout'
+import { hiddenRangeAt, moveVerticallyVisible, sameBlockWrappers } from './paragraph-layout'
 
 export interface TableCell {
   /** 含两侧竖线的整格 */
@@ -313,7 +313,7 @@ function tableNodes(state: EditorState): SyntaxNode[] {
   return nodes
 }
 
-function tableWrappers(state: EditorState, tables: TableRange[]) {
+function tableWrappers(state: EditorState, tables: TableRange[], previous?: RangeSet<BlockWrapper>) {
   const wrappers: Range<BlockWrapper>[] = []
   for (const node of tables) {
     const first = state.doc.lineAt(node.from).from
@@ -324,7 +324,8 @@ function tableWrappers(state: EditorState, tables: TableRange[]) {
     // wrapper 按块起点归属；终点取末行起点，文末临时段落不属于表格。
     wrappers.push(BlockWrapper.create({ tagName: 'div', attributes: { class: `cm-md-table-widget ${classes.join(' ')}`, 'data-table-id': String(node.id), role: 'table' } }).range(first, state.doc.lineAt(node.to).from))
   }
-  return BlockWrapper.set(wrappers, true)
+  const next = BlockWrapper.set(wrappers, true)
+  return previous && sameBlockWrappers(previous, next) ? previous : next
 }
 
 function decorateRow(state: EditorState, row: TableRow, rowIndex: number, align: string[], last: boolean,
@@ -375,7 +376,12 @@ function tableDecorations(state: EditorState, nodes = tableNodes(state), previou
     const delimiter = state.doc.lineAt(table.delimiter.from)
     ranges.push({ from: delimiter.from, to: delimiter.from, deco: Decoration.line({ class: 'cm-md-table-delimiter' }) })
   })
-  return { decorations: Decoration.set(ranges.map(range => range.deco.range(range.from, range.to)), true), prefixes: Decoration.set(prefixes, true), wrappers: tableWrappers(state, tables), tables }
+  return { decorations: Decoration.set(ranges.map(range => range.deco.range(range.from, range.to)), true), prefixes: Decoration.set(prefixes, true), tables }
+}
+
+function createTableField(state: EditorState) {
+  const value = tableDecorations(state)
+  return { ...value, wrappers: tableWrappers(state, value.tables) }
 }
 
 function rowNodeAt(state: EditorState, pos: number): SyntaxNode | null {
@@ -401,22 +407,25 @@ function changedTableRow(tr: Transaction): { before: SyntaxNode; after: SyntaxNo
   return { before, after }
 }
 
-const tableField = StateField.define<ReturnType<typeof tableDecorations>>({
-  create: tableDecorations,
+const tableField = StateField.define<ReturnType<typeof createTableField>>({
+  create: createTableField,
   update(value, tr) {
     const changed = tr.docChanged ? changedTableRow(tr) : null
     const tables = value.tables.map(table => ({ ...table, from: tr.changes.mapPos(table.from, -1), to: tr.changes.mapPos(table.to, 1) }))
-    const mapped = { decorations: value.decorations.map(tr.changes), prefixes: value.prefixes.map(tr.changes),
-      wrappers: tr.docChanged ? changed && tables.every((table, index) => table.from === value.tables[index].from)
-        ? value.wrappers.map(tr.changes) : tableWrappers(tr.state, tables) : value.wrappers, tables }
-    if (tr.state.field(tableComposition, false)) return mapped
-    if (tr.startState.facet(EditorView.editable) !== tr.state.facet(EditorView.editable) || tr.startState.readOnly !== tr.state.readOnly) return tableDecorations(tr.state)
+    // 位置映射和包裹归属分开。同一行内移动的表尾不会改 wrapper 的末行起点。
+    const shifted = value.wrappers.map(tr.changes)
+    const wrappers = sameBlockWrappers(value.wrappers, shifted) ? value.wrappers : shifted
+    const mapped = { decorations: value.decorations.map(tr.changes), prefixes: value.prefixes.map(tr.changes), wrappers, tables }
+    if (tr.state.field(tableComposition, false)) {
+      return tr.docChanged && !changed ? { ...mapped, wrappers: tableWrappers(tr.state, tables, wrappers) } : mapped
+    }
+    if (tr.startState.facet(EditorView.editable) !== tr.state.facet(EditorView.editable) || tr.startState.readOnly !== tr.state.readOnly) return createTableField(tr.state)
     const compositionEnded = tr.effects.some(effect => effect.is(setTableComposition) && !effect.value)
     const refreshed = tr.effects.some(effect => effect.is(decorationsRefreshEffect))
     const composition = tr.startState.field(tableComposition, false)
     const composedAt = composition?.changes.mapPos(composition.start.selection.main.head)
     if (!tr.docChanged && !compositionEnded && syntaxTree(tr.startState) === syntaxTree(tr.state)) {
-      return refreshed ? { ...value, wrappers: tableWrappers(tr.state, value.tables) } : value
+      return refreshed ? { ...value, wrappers: tableWrappers(tr.state, value.tables, wrappers) } : value
     }
     if (changed && !compositionEnded) {
       const from = tr.state.doc.lineAt(changed.after.from).from, to = changed.after.to
@@ -450,7 +459,7 @@ const tableField = StateField.define<ReturnType<typeof tableDecorations>>({
     })
     const removed = tables.filter((_table, index) => !retained.has(index))
     if (!rebuild.length && !removed.length) {
-      return refreshed ? { ...mapped, wrappers: tableWrappers(tr.state, mapped.tables) } : mapped
+      return tr.docChanged || refreshed ? { ...mapped, wrappers: tableWrappers(tr.state, tables, wrappers) } : mapped
     }
     const replacement = tableDecorations(tr.state, rebuild, tables)
     const nextByRange = new Map([...tables, ...replacement.tables].map(table => [`${table.from}:${table.to}`, table]))
@@ -460,7 +469,7 @@ const tableField = StateField.define<ReturnType<typeof tableDecorations>>({
     const add = (set: DecorationSet) => { const ranges: Range<Decoration>[] = []; set.between(0, tr.state.doc.length, (from, to, deco) => { ranges.push(deco.range(from, to)) }); return ranges }
     return { decorations: mapped.decorations.update({ filter, add: add(replacement.decorations), sort: true }),
       prefixes: mapped.prefixes.update({ filter, add: add(replacement.prefixes), sort: true }),
-      wrappers: tableWrappers(tr.state, nextTables), tables: nextTables }
+      wrappers: tableWrappers(tr.state, nextTables, wrappers), tables: nextTables }
   },
   // 格内替换不跨行，通过视图提供，避免高度树每键比较整表的行内替换。
   // 表格前缀优先于引用、列表标记；单元格仍包在行内装饰外面。
