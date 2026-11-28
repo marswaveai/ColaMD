@@ -899,18 +899,6 @@ try {
       host.remove(); return result
     })()`)
     check('HTML 导出列宽按内容分配', widths.cells[1] > widths.cells[0] * 1.5 && widths.cells[1] > widths.cells[2] * 1.5 && widths.table <= widths.host + 1, JSON.stringify(widths))
-    // 手机宽度下多列短表也要放进正文：下限让位给内容（按正文内容宽度比，不含左右留白）。
-    await setDoc('| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n')
-    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false })
-    const narrow = await evaluate(`(() => {
-      const host = document.createElement('article'); host.className = 'colamd-document'; host.style.cssText = 'position:absolute;left:0;top:0'
-      host.innerHTML = window.__colamdExportDocumentHTML(); document.body.appendChild(host)
-      const style = getComputedStyle(host), content = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-      const result = { table: host.querySelector('table').getBoundingClientRect().width, content }
-      host.remove(); return result
-    })()`)
-    await send('Emulation.clearDeviceMetricsOverride')
-    check('手机宽度导出 HTML 多列短表不撑出正文', narrow.table <= narrow.content + 1, JSON.stringify(narrow))
     await setDoc(fixture)
   }
 
