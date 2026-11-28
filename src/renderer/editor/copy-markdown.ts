@@ -199,7 +199,7 @@ function enclosingBlocks(tree: Tree, from: number, to: number): { enclosing: Syn
  * 富文本口味用：整段选区都在里面的引用、列表项、标题。它们不该被带出来，
  * 列表项给出嵌套层级（与行上的 `cm-md-li-N` 对得上）。
  */
-export function enclosingForHTML(state: EditorState, from: number, to: number): { quote: boolean; listDepths: number[]; heading: boolean } {
+export function enclosingForHTML(state: EditorState, from: number, to: number): { quoteDepth: number; listDepths: number[]; heading: boolean } {
   const spans = inlineSpans(state, from, to)
   const tree = ensureSyntaxTree(state, state.doc.lineAt(to).to, 50) ?? syntaxTree(state)
   const { enclosing } = enclosingBlocks(tree, settle(from, spans), settle(to, spans))
@@ -209,7 +209,7 @@ export function enclosingForHTML(state: EditorState, from: number, to: number): 
     return depth
   })
   return {
-    quote: enclosing.some((node) => node.name === 'Blockquote'),
+    quoteDepth: enclosing.filter((node) => node.name === 'Blockquote').length,
     listDepths,
     heading: enclosing.some((node) => node.name.startsWith('ATXHeading')),
   }

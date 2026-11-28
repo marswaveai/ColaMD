@@ -187,9 +187,10 @@
   /* 引用只用左边的竖线和底色区别于正文，文字仍是正文色。
    * 文字颜色越少越干净：同一种字灰一档，读起来像是被打了个「次要」的标签（2026-10-25 定）。 */
   color: var(--text-color);
-  border-left: 4px solid var(--blockquote-border);
+  --quote-border-width: 4px;
+  border-left: var(--quote-border-width) solid var(--blockquote-border);
   --li-base: 16px;
-  padding-left: var(--li-base);
+  padding-left: calc(var(--li-base) + var(--quote-extra, 0px));
   padding-right: 16px;
 }
 
@@ -200,8 +201,26 @@
   position: absolute;
   inset: 0;
   z-index: -3;
-  background: var(--blockquote-bg, transparent);
+  background: repeating-linear-gradient(to right, var(--blockquote-border) 0 var(--quote-border-width), transparent var(--quote-border-width) 20px)
+    16px 0 / var(--quote-extra, 0px) 100% no-repeat var(--blockquote-bg, transparent);
   pointer-events: none;
+}
+
+.cm-content .cm-md-blockquote.cm-md-quote-in-list {
+  --quote-list-inset: calc(var(--li-indent) + var(--inside-quote-offset, 0px) - var(--quote-border-width));
+  --quote-bands-in-list:
+    repeating-linear-gradient(to right, var(--blockquote-border) 0 var(--quote-border-width), transparent var(--quote-border-width) 20px)
+      16px 0 / var(--outside-quote-extra, 0px) 100% no-repeat,
+    repeating-linear-gradient(to right, var(--blockquote-border) 0 var(--quote-border-width), transparent var(--quote-border-width) 20px)
+      var(--quote-list-inset) 0 / calc(var(--inside-quote-extra, 0px) + var(--quote-border-width)) 100% no-repeat;
+}
+
+#editor .cm-content .cm-md-blockquote.cm-md-quote-only-in-list {
+  border-left-color: transparent;
+}
+
+.cm-content .cm-md-blockquote.cm-md-quote-in-list:not(.cm-md-codeblock)::before {
+  background: var(--quote-bands-in-list), var(--blockquote-bg, transparent);
 }
 
 /* ======= 列表 ======= */
@@ -239,10 +258,12 @@
 .cm-content :is(.cm-md-li-ordered, .cm-md-li-ordered-cont).cm-md-li-d4 { --li-hang: var(--li-ordered-4); }
 
 .cm-content .cm-md-li:not(.cm-md-li-blank) {
-  padding-left: calc(var(--li-base) + var(--li-level) * var(--li-step) + var(--li-hang));
+  --li-indent: calc(var(--li-level) * var(--li-step) + var(--li-hang) + var(--li-extra, 0em));
+  padding-left: var(--li-indent);
 }
 
-.cm-content :is(.cm-md-li-unordered, .cm-md-li-ordered) {
+.cm-content .cm-md-li-task { --li-hang: 1.4em; }
+.cm-content .cm-md-li-start:not(.cm-md-li-blank) {
   text-indent: calc(-1 * var(--li-hang));
 }
 
@@ -251,14 +272,14 @@ body.theme-elegant .cm-content .cm-md-blockquote { --li-base: 25px; }
 body.theme-sepia .cm-content .cm-md-blockquote { --li-base: 24px; }
 
 #editor .cm-content .cm-md-blockquote.cm-md-li:not(.cm-md-li-blank) {
-  padding-left: calc(var(--li-base) + var(--li-level) * var(--li-step) + var(--li-hang));
+  padding-left: calc(var(--li-base) + var(--quote-extra, 0px) + var(--li-indent));
 }
 
-/* 无序列表的圆点：定宽与 --li-hang 一致，首行正文和折行第二行严格对齐。
+/* 列表标记：定宽与 --li-hang 一致，首行正文和折行第二行严格对齐。
  *
  * 圆点和序号是排版的一部分，用正文色，不跟 `#`、`>` 那些标记一起压灰（2026-10-25：
  * 十二套主题量下来，圆点与序号全部是 --text-muted，整段列表看着发灰）。 */
-.cm-content .cm-md-li-bullet {
+.cm-content .cm-md-li-marker {
   color: var(--text-color);
   display: inline-block;
   width: var(--li-hang);
@@ -277,9 +298,9 @@ body.theme-sepia .cm-content .cm-md-blockquote { --li-base: 24px; }
 }
 
 .cm-content .cm-md-li-ordered .cm-md-listmark {
-  display: inline-block;
-  min-width: var(--li-hang);
-  text-indent: 0;
+  display: inline-flex;
+  justify-content: space-between;
+  align-items: baseline;
   white-space: pre;
 }
 
@@ -338,6 +359,17 @@ body.theme-sepia .cm-content .cm-md-blockquote { --li-base: 24px; }
   background: transparent;
   color: var(--code-block-text, var(--text-color));
   font-style: normal;
+  --li-base: 16px;
+  padding-left: calc(var(--li-base) + var(--quote-extra, 0px));
+}
+
+#editor .cm-content .cm-md-blockquote.cm-md-codeblock::before {
+  background: repeating-linear-gradient(to right, var(--blockquote-border) 0 var(--quote-border-width), transparent var(--quote-border-width) 20px)
+    16px 0 / var(--quote-extra, 0px) 100% no-repeat var(--code-block-bg);
+}
+
+#editor .cm-content .cm-md-blockquote.cm-md-codeblock.cm-md-quote-in-list::before {
+  background: var(--quote-bands-in-list), var(--code-block-bg);
 }
 
 /* 围栏上的语言名。压淡到与底色同族的灰，别抢代码正文的注意力。 */
@@ -623,7 +655,6 @@ body.theme-sepia .cm-content .cm-md-blockquote { --li-base: 24px; }
 .cm-content .cm-md-task {
   color: var(--text-muted);
   cursor: pointer;
-  padding-right: 0.2em;
   user-select: none;
 }
 
@@ -879,7 +910,7 @@ body.theme-bear .cm-content .cm-md-atxheading1 {
 
 /* 引用块 */
 body.theme-writer .cm-content .cm-md-blockquote {
-  border-left-width: 3px;
+  --quote-border-width: 3px;
   font-style: normal;
 }
 
