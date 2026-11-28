@@ -8,9 +8,10 @@
 // 引用段落和列表项续段里回车新起一段，空段上回车退出一层引用（与顶层段落一致）。
 
 import { EditorView, keymap } from '@codemirror/view'
-import { EditorSelection, EditorState, Prec, Transaction, type Extension, type Line } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
+import { renderedLinePrefix } from './live-preview'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
 import {
   BULLET_INDENT,
@@ -18,6 +19,7 @@ import {
   QUOTE_PREFIX_RE,
   adjustLeadEdit,
   countQuotes,
+  excludedBlockAt,
   expandIndent,
   findFirstDirectChild,
   findIndentParent,
@@ -25,13 +27,17 @@ import {
   findPrevSibling,
   frontmatterEnd,
   isActiveOrderedListLine,
+  isBlankAfterQuote,
   isExcludedLine,
+  parseEditableListLine,
   parseListLine,
+  preserveListNumbering,
   scanListBlock,
   type BlockItem,
+  type ListBlock,
   type ParsedListLine,
 } from './list-model'
-import { hiddenRangeAt } from './paragraph-layout'
+import { hiddenRangeAt, separatedLineAfter } from './paragraph-layout'
 
 const BULLET_INDENT_STR = ' '.repeat(BULLET_INDENT)
 const QUOTE_BLANK_RE = /^[ \t]*(?:>[ \t]*)+$/
@@ -47,27 +53,110 @@ function continuationParagraph(state: EditorState, line: Line, body: number): bo
 }
 const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false })
 
-/** 清除当前空项的列表标记，既有引用空行留在原处。 */
-function exitListItem(view: EditorView, line: Line, quoteLen: number): boolean {
-  const { state } = view
-  const from = line.from + quoteLen
-  const prefix = line.text.slice(0, quoteLen).trimEnd()
-  const separator = `${prefix}\n`
-  const strip = { from, to: line.to, insert: '' }
-  for (const [before, after] of [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [0, 2]]) {
-    if (after && line.number === state.doc.lines) continue
-    const changes = state.changes([
-      { from: line.from, insert: separator.repeat(before) },
-      strip,
-      ...(after ? [{ from: line.to + 1, insert: separator.repeat(after) }] : []),
-    ])
-    const anchor = changes.mapPos(line.to, 1)
-    const spec = { changes, selection: { anchor } }
-    if (hiddenRangeAt(state.update(spec).state, anchor)) continue
+/** 续行保留引用标记，首行的列表标记改成等宽缩进。 */
+function continuationPrefix(state: EditorState, from: number, to: number): string {
+  let at = from
+  let prefix = ''
+  syntaxTree(state).iterate({ from, to, enter(node) {
+    if (node.name !== 'ListMark' || node.from < at || node.to > to) return
+    prefix += state.sliceDoc(at, node.from) + ' '.repeat(node.to - node.from)
+    at = node.to
+  } })
+  return prefix + state.sliceDoc(at, to)
+}
+
+function quoteContinuationPrefix(state: EditorState, quote: SyntaxNode): string {
+  return continuationPrefix(state, state.doc.lineAt(quote.from).from, quote.from) + '> '
+}
+
+function ancestorAt(tree: ReturnType<typeof syntaxTree>, pos: number, name: string, side: -1 | 1 = -1): SyntaxNode | null {
+  let node: SyntaxNode | null = tree.resolveInner(Math.min(pos, tree.length), side)
+  while (node && node.name !== name) node = node.parent
+  return node
+}
+
+/** 顶格懒续行按可见的普通正文编辑，默认换行恰好被列表分隔吸收时保留可输入的空段。 */
+function enterVisibleLine(view: EditorView): boolean {
+  const { state } = view, { head } = state.selection.main
+  for (let count = 1; count <= 3; count++) {
+    const spec = {
+      changes: { from: head, insert: '\n'.repeat(count) },
+      selection: { anchor: head + Math.min(count, 2) },
+    }
+    if (hiddenRangeAt(state.update(spec).state, spec.selection.anchor)) continue
+    if (count === 1) return false
     view.dispatch({ ...spec, scrollIntoView: true, userEvent: 'input' })
     return true
   }
-  view.dispatch({ changes: strip, selection: { anchor: from }, scrollIntoView: true, userEvent: 'input' })
+  return false
+}
+
+/** 带容器的代码续行需要列表缩进和真正的引用标记，代码中的 `>` 则是正文。 */
+function continueCode(view: EditorView, code: SyntaxNode, line: Line): boolean {
+  if (code.parent?.name === 'Document') return false
+  const { state } = view
+  const { from, to } = state.selection.main
+  if (state.doc.lineAt(to).number !== line.number) return false
+  const first = state.doc.lineAt(code.from)
+  let prefix = continuationPrefix(state, first.from, code.from)
+  if (first.number !== line.number) {
+    let start = line.from
+    let quoteCount = 0
+    syntaxTree(state).iterate({ from: line.from, to: line.to, enter(node) {
+      if (node.name !== 'QuoteMark' || node.from < start || node.to > line.to
+        || !/^[ \t]*$/.test(state.sliceDoc(start, node.from))) return
+      start = node.to
+      quoteCount++
+    } })
+    // 围栏里的空引用行可以只写一个 `>`，续行仍须补齐引用和列表缩进。
+    const indentation = /^[ \t]*/.exec(state.sliceDoc(start, line.to))![0]
+    if (quoteCount === countQuotes(prefix) && start + indentation.length < line.to) {
+      prefix = state.sliceDoc(line.from, start) + indentation
+    }
+  }
+  const insert = '\n' + prefix
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input',
+  })
+  return true
+}
+
+/**
+ * 退出空列表项：删掉列表前缀（引用内保留 `> `），光标留在这一行。
+ * 段落排版可能收起新出现的空行。只在当前行补分隔，保留已有空段及其引用层级。
+ */
+function exitListItem(view: EditorView, line: Line, quoteLen: number, userEvent: 'input' | 'delete', indent = ''): boolean {
+  const { state } = view
+  const mark = line.text.slice(0, quoteLen).trimEnd()
+  const previous = line.number > 1 ? state.doc.line(line.number - 1).text : null
+  const exit = (before: number, after: number) => {
+    const separator = `${mark}\n`
+    // 保留原行换行；后补的分隔插到下一行之前，重做映射行尾时不会把光标推入这段分隔。
+    const changes = state.changes([
+      { from: line.from, insert: separator.repeat(before) },
+      { from: line.from + quoteLen, to: line.to, insert: indent },
+      ...(after ? [{ from: line.to + 1, insert: separator.repeat(after) }] : []),
+    ])
+    return { changes, selection: { anchor: changes.mapPos(line.to, 1) } }
+  }
+  const plain = exit(indent && previous?.trimEnd() !== mark ? 1 : 0, 0)
+  if (hiddenRangeAt(state.update(plain).state, plain.selection.anchor)) {
+    const hasSeparator = [line.number - 1, line.number + 1].some(number =>
+      number >= 1 && number <= state.doc.lines && /^[ \t>]*$/.test(state.doc.line(number).text))
+    // 相邻已有分隔时优先只补一行。没有分隔时通常要在输入行两侧各补一行。
+    const placements = hasSeparator ? [[1, 0], [0, 1], [1, 1], [2, 0], [0, 2]] : [[1, 1], [2, 0], [0, 2]]
+    for (const [before, after] of placements) {
+      if (after && line.number === state.doc.lines) continue
+      const spec = exit(before, after)
+      if (hiddenRangeAt(state.update(spec).state, spec.selection.anchor)) continue
+      view.dispatch({ ...spec, scrollIntoView: true, userEvent })
+      return true
+    }
+  }
+  view.dispatch({ ...plain, scrollIntoView: true, userEvent })
   return true
 }
 
@@ -83,7 +172,7 @@ function parseOrderDigits(digits: string): number {
 
 /**
  * 回车：
- *   · 围栏代码块 / HTML 块 / 表格 / 属性区里放行默认换行；
+ *   · 容器内代码块保留容器前缀；顶层代码、HTML、表格与属性区放行默认换行；
  *   · 纯空引用行（`> `）单次回车直接退出一层引用；
  *   · 有序列表项由自研状态机精准处理（孤立空首项保留并续 `2.`、非首空项退出、
  *     嵌套空项先退一级、带子列表父项行尾插首子项、绝不因松散多插空行）；
@@ -97,27 +186,18 @@ function handleEnter(view: EditorView): boolean {
 
   const startLine = state.doc.lineAt(range.from)
   if (startLine.from > fmEnd) {
-    // 续作者原有的缩进代码行，不经过引用正文判定。
-    let code: SyntaxNode | null = tree.resolveInner(range.from, -1)
-    while (code && code.name !== 'CodeBlock') code = code.parent
-    if (code) {
-      const first = state.doc.lineAt(code.from)
-      const prefix = state.sliceDoc(first.from, code.from)
-      // 引用中的缩进代码没有可依赖的默认容器续行。复用代码的第一个结构前缀。
-      if (/^[ \t>]+$/.test(prefix) && prefix.includes('>') && state.doc.lineAt(range.to).number === startLine.number) {
-        const insert = '\n' + prefix
-        view.dispatch({ changes: { from: range.from, to: range.to, insert },
-          selection: { anchor: range.from + insert.length }, scrollIntoView: true, userEvent: 'input' })
-        return true
-      }
-      return false
-    }
+    const block = excludedBlockAt(tree, range.from, -1) ?? excludedBlockAt(tree, range.from, 1)
+    if (block?.name === 'CodeBlock' || block?.name === 'FencedCode') return continueCode(view, block, startLine)
   }
   if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
 
-  // 有序列表项（含在单项内部有选区时，先删选区再续下一项）
-  const startParsed = parseListLine(startLine.text)
-  if (startParsed?.kind === 'ordered') {
+  // 同行引用由内到外处理，列表标记只在光标处于列表正文时续号。
+  const startParsed = parseEditableListLine(tree, startLine.text, startLine.from)
+  const enclosingQuote = ancestorAt(tree, range.from, 'Blockquote')
+  const nestedInList = !!startParsed && !!enclosingQuote
+    && enclosingQuote.from >= startLine.from + startParsed.contentOffset
+    && range.head > enclosingQuote.from
+  if (startParsed?.kind === 'ordered' && !nestedInList) {
     if (!range.empty) {
       const endLine = state.doc.lineAt(range.to)
       // 跨多行选区交给浏览器/CM 默认删选区换行（避免误把半张表合并续号）
@@ -127,7 +207,8 @@ function handleEnter(view: EditorView): boolean {
     return handleOrderedEnter(view, startLine, startParsed, range.head, range.head)
   }
 
-  if (!range.empty) return false
+  if (!range.empty && (!nestedInList || state.doc.lineAt(range.to).number !== startLine.number
+    || range.from <= enclosingQuote.from)) return false
 
   // 纯空引用行（空段）：一次回车退出一层引用（多层引用保留外层 `> ` 后的单个空格）。
   // 空段两侧只剩 `>` 的分隔行一起退一层，否则退出后留下一行看得见的空 `>`。
@@ -135,22 +216,34 @@ function handleEnter(view: EditorView): boolean {
     const lastGt = startLine.text.lastIndexOf('>')
     if (range.head >= startLine.from + lastGt + 1) {
       const depth = countQuotes(startLine.text)
-      const blank = (n: number) => QUOTE_BLANK_RE.test(state.doc.line(n).text) && countQuotes(state.doc.line(n).text) === depth
-      let first = startLine.number, last = startLine.number
-      while (first > 1 && blank(first - 1)) first--
-      while (last < state.doc.lines && blank(last + 1)) last++
-      const outer = (text: string) => depth <= 1 ? '' : text.slice(0, text.lastIndexOf('>')).replace(/[ \t]+$/, '')
-      const lines: string[] = []
-      let anchor = state.doc.line(first).from
-      for (let n = first; n <= last; n++) {
-        const text = outer(state.doc.line(n).text)
-        const kept = n === startLine.number && depth > 1 ? `${text} ` : text
-        if (n === startLine.number) anchor += lines.reduce((sum, line) => sum + line.length + 1, 0) + kept.length
-        lines.push(kept)
+      const quote = ancestorAt(tree, startLine.from + lastGt, 'Blockquote', 1)
+      // 只带走本段紧邻的隐藏分隔。可输入空段和另一块引用的标记仍属于它们各自的段落。
+      const separator = (n: number): boolean => {
+        const line = state.doc.line(n)
+        if (!quote || !QUOTE_BLANK_RE.test(line.text) || !hiddenRangeAt(state, line.to)) return false
+        const owner = ancestorAt(tree, line.from + line.text.lastIndexOf('>'), 'Blockquote', 1)
+        return owner?.from === quote.from && owner.to === quote.to
       }
+      let first = startLine.number, last = startLine.number
+      while (first > 1 && separator(first - 1)) first--
+      while (last < state.doc.lines && separator(last + 1)) last++
+      let container = quote?.parent
+      while (container && container.name !== 'Blockquote' && container.name !== 'ListItem') container = container.parent
+      const inList = container?.name === 'ListItem'
+      const listPrefix = startLine.text.slice(0, lastGt)
+      const specs: { from: number; to?: number; insert: string }[] = []
+      // 列表中的新空段必须和前一引用间隔一行，后续输入才能成为列表正文。
+      if (inList && first === startLine.number) specs.push({ from: startLine.from, insert: listPrefix.trimEnd() + '\n' })
+      for (let n = first; n <= last; n++) {
+        const line = state.doc.line(n), active = n === startLine.number
+        const outer = depth > 1 ? line.text.slice(0, line.text.lastIndexOf('>')).trimEnd() : ''
+        const kept = active && inList ? listPrefix : outer
+        specs.push({ from: line.from + kept.length, to: line.to, insert: active && !inList && depth > 1 ? ' ' : '' })
+      }
+      const changes = state.changes(specs)
       view.dispatch({
-        changes: { from: state.doc.line(first).from, to: state.doc.line(last).to, insert: lines.join('\n') },
-        selection: { anchor },
+        changes,
+        selection: { anchor: changes.mapPos(startLine.to, 1) },
         scrollIntoView: true,
         userEvent: 'input',
       })
@@ -164,17 +257,22 @@ function handleEnter(view: EditorView): boolean {
   //   · 普通引用行（含 `> 1.`、`> 1.\t甲`）手动续当前引用前缀，不触发伪列表续号。
   // 引用段落和列表项的续段里，回车和顶层一样新起一段：中间隔一行只有容器标记的分隔，
   // 新段落带上同样的引用前缀与缩进。段落排版把分隔收成段距（见 paragraph-layout）。
-  if (!startParsed) {
+  if (!startParsed || nestedInList) {
     const quotePrefix = QUOTE_PREFIX_RE.exec(startLine.text)?.[0] ?? ''
     const lead = /^[ \t]*/.exec(startLine.text.slice(quotePrefix.length))![0]
-    const indent = quotePrefix || continuationParagraph(state, startLine, startLine.from + quotePrefix.length + lead.length)
-      ? lead : ''
-    if (!quotePrefix && !indent) return false
-    const prefix = quotePrefix + indent
+    const continuation = continuationParagraph(state, startLine, startLine.from + quotePrefix.length + lead.length)
+    const indent = quotePrefix || continuation ? lead : ''
+    let depth = 0
+    for (let node = enclosingQuote; node; node = node.parent) if (node.name === 'Blockquote') depth++
+    const prefix = enclosingQuote && (nestedInList || countQuotes(quotePrefix) < depth)
+      ? quoteContinuationPrefix(state, enclosingQuote) : quotePrefix + indent
+    if (!prefix) return continuation && range.empty && range.head === startLine.to
+      && startLine.number < state.doc.lines && enterVisibleLine(view)
     const insert = `\n${prefix.replace(/[ \t]+$/, '')}\n${prefix}`
     view.dispatch({
-      changes: { from: range.head, to: range.head, insert },
-      selection: { anchor: range.head + insert.length },
+      changes: { from: range.from, to: range.to, insert },
+      selection: { anchor: range.from + insert.length },
+      annotations: nestedInList ? preserveListNumbering.of(true) : undefined,
       scrollIntoView: true,
       userEvent: 'input',
     })
@@ -185,7 +283,7 @@ function handleEnter(view: EditorView): boolean {
   // 嵌套空项先退一级，一级空项直接清空前缀退出列表。
   if (startParsed.kind === 'bullet' && startParsed.isEmpty && range.head >= startLine.from + startParsed.contentOffset) {
     if (startParsed.lead > 0) return indentSingleLine(view, startLine.number, -1)
-    return exitListItem(view, startLine, startParsed.quoteLen)
+    return exitListItem(view, startLine, startParsed.quoteLen, 'input')
   }
 
   // 无序项正文首字前（`- |甲`）：与有序项 2b 一致，在上方插入完整的空同级项，光标留在原正文前。
@@ -209,7 +307,7 @@ function handleEnter(view: EditorView): boolean {
 
 function handleOrderedEnter(
   view: EditorView,
-  line: { number: number; from: number; to: number; text: string },
+  line: Line,
   self: ParsedListLine,
   selFrom: number,
   selTo: number,
@@ -241,7 +339,7 @@ function handleOrderedEnter(
       return true
     }
     // 1c. 非首空项（如 `1. 甲\n2. ` 或 `1. \n2. `）：删除列表前缀退出列表（引用内保留 `> `）
-    return exitListItem(view, state.doc.line(line.number), self.quoteLen)
+    return exitListItem(view, line, self.quoteLen, 'input')
   }
 
   // 2. 非空项：按光标位置决定切分方式
@@ -309,12 +407,12 @@ function handleOrderedEnter(
 /** Shift+Enter：列表项内软换行续段，缩进对齐当前项正文，不新建序号。 */
 function handleShiftEnter(view: EditorView): boolean {
   const { state } = view
-  if (state.selection.ranges.length > 1) return false
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
   const range = state.selection.main
   const { tree, fmEnd } = getTreeAndFm(state)
   const line = state.doc.lineAt(range.from)
   if (isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
-  const self = parseListLine(line.text)
+  const self = parseEditableListLine(tree, line.text, line.from)
   if (!self) return false
 
   const pad = ' '.repeat(self.lead + self.markerWidth)
@@ -333,13 +431,13 @@ function handleShiftEnter(view: EditorView): boolean {
 /** 任务框后面那一格退格：只拆 `[ ] `，把列表标记和引用前缀留着。 */
 function deleteTaskBox(view: EditorView): boolean {
   const { state } = view
-  if (state.selection.ranges.length > 1) return false
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
   const range = state.selection.main
   if (!range.empty) return false
   const { tree, fmEnd } = getTreeAndFm(state)
   const line = state.doc.lineAt(range.head)
   if (isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
-  const self = parseListLine(line.text)
+  const self = parseEditableListLine(tree, line.text, line.from)
   if (!self || !self.box) return false
   const contentStart = line.from + self.contentOffset
   if (range.head !== contentStart) return false
@@ -353,56 +451,62 @@ function deleteTaskBox(view: EditorView): boolean {
   return true
 }
 
+// 刚拆掉标记的行，紧接着一次退格仍可把它退回顶格。原本的续行直接并回。
+const strippedItem = StateEffect.define<number>()
+const strippedItemField = StateField.define<number>({
+  create: () => -1,
+  update(value, tr) {
+    const effect = tr.effects.find(effect => effect.is(strippedItem))
+    if (effect) return effect.value
+    return tr.docChanged || (tr.selection && tr.selection.main.head !== value) ? -1 : value
+  },
+})
+
 /**
  * 行首与紧贴标记之后的退格：
  *   · 有序列表：
  *       - 缩进子项 -> 整棵子树退一级缩进；
  *       - 一级第一项 -> 取消本行列表格式（下方项由重排器同事务归 1.，格式不丢）；
- *       - 一级非首项 -> 不拆成夹在中间的普通行，直接合并到上一行末尾（空项则删空行回到上行末）。
+ *       - 一级非首项 -> 去掉标记，非空项成上一项的续行，空项留下当前行。
  *   · 无序列表 / 标题 `#` / 引用 `>`：保持既有逐级拆解手感。
  */
 function deleteAtLineStart(view: EditorView): boolean {
   const { state } = view
-  if (state.selection.ranges.length > 1) return false
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
   const range = state.selection.main
   if (!range.empty) return false
   const { tree, fmEnd } = getTreeAndFm(state)
   const line = state.doc.lineAt(range.head)
   if (isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
 
-  const self = parseListLine(line.text)
+  const self = parseEditableListLine(tree, line.text, line.from)
   if (self && range.head <= line.from + self.contentOffset) {
     if (self.lead > 0) return indentSingleLine(view, line.number, -1)
 
-    if (self.kind === 'ordered') {
-      const block = scanListBlock(state.doc, line.number, tree, fmEnd)
-      const prevSib = block ? findPrevSibling(block, line.number) : null
-      if (prevSib && line.number > 1) {
-        // 非首项：直接合并到上一行末尾，绝不往列表中间硬塞普通行把表劈成两截
-        const prevLine = state.doc.line(line.number - 1)
-        const delFrom = prevLine.to
-        const delTo = line.from + self.contentOffset
-        view.dispatch({
-          changes: { from: delFrom, to: delTo, insert: '' },
-          selection: { anchor: delFrom },
-          scrollIntoView: true,
-          userEvent: 'delete',
-        })
-        return true
-      }
-      // 第一项：取消列表格式（引用内保留 `> `），下方项由 renumberLists 同事务归 1.
+    const block = scanListBlock(state.doc, line.number, tree, fmEnd)
+    const prevSib = block ? findPrevSibling(block, line.number) : null
+    if (self.isEmpty) {
+      const previous = ancestorAt(tree, line.from + self.markerStart, 'ListItem', 1)?.prevSibling
+      const sibling = prevSib?.parsed ?? (previous?.name === 'ListItem' ? parseListLine(state.doc.lineAt(previous.from).text) : null)
+      const indent = sibling ? ' '.repeat(sibling.lead + sibling.markerWidth) : ''
+      return exitListItem(view, line, self.quoteLen, 'delete', indent)
+    }
+    if (prevSib) {
+      // 非首项：去掉标记，文字留在原处成为上一项的续行，和上一项正文对齐。
+      // 再退格回到顶格，再退格才并回上一行。下方项由 renumberLists 同事务续号。
       const from = line.from + self.quoteLen
-      const to = line.from + self.contentOffset
+      const indent = ' '.repeat(prevSib.parsed.lead + prevSib.parsed.markerWidth)
       view.dispatch({
-        changes: { from, to, insert: '' },
-        selection: { anchor: from },
+        changes: { from, to: line.from + self.contentOffset, insert: indent },
+        selection: { anchor: from + indent.length },
+        effects: strippedItem.of(from + indent.length),
         scrollIntoView: true,
         userEvent: 'delete',
       })
       return true
     }
 
-    // 无序一级项：拆掉标记（保留引用前缀）
+    // 第一项：取消列表格式（引用内保留 `> `），下方项由 renumberLists 同事务归 1.
     const from = line.from + self.quoteLen
     const to = line.from + self.contentOffset
     view.dispatch({
@@ -418,18 +522,25 @@ function deleteAtLineStart(view: EditorView): boolean {
   const quoteLen = quotePrefix.length
   const bodyFrom = line.from + quoteLen
   const body = line.text.slice(quoteLen)
-  const leadRaw = /^[ \t]*/.exec(body)?.[0] ?? ''
-  // 列表项下的缩进续行（渲染层已隐藏前导空白）：行首退格直接退回上一级对齐或顶格，
-  // 避免逐个删看不见的空格导致退格像没反应。
-  if (!self && body.trim() !== '' && leadRaw.length > 0 && range.head <= bodyFrom + leadRaw.length) {
-    const cont = findContinuationAlign(state.doc, tree, fmEnd, line.number, countQuotes(quotePrefix))
-    if (cont) {
-      const curCols = expandIndent(leadRaw)
-      const prevCols = [...cont.levels].reverse().find((c) => c < curCols) ?? 0
-      const replacement = ' '.repeat(prevCols)
+  const prefixEnd = renderedLinePrefix(state, line)
+  if (!self && line.number > 1 && prefixEnd > line.from && range.head === prefixEnd) {
+    if (state.field(strippedItemField) === range.head) {
       view.dispatch({
-        changes: { from: bodyFrom, to: bodyFrom + leadRaw.length, insert: replacement },
-        selection: { anchor: bodyFrom + replacement.length },
+        changes: { from: bodyFrom, to: prefixEnd },
+        selection: { anchor: bodyFrom },
+        scrollIntoView: true,
+        userEvent: 'delete',
+      })
+      return true
+    }
+    // 同一个段落的后续物理行接回上一行。新引用首行仍按取消引用处理。
+    let node: SyntaxNode | null = tree.resolveInner(prefixEnd, 1)
+    while (node && node.name !== 'Paragraph' && node.name !== 'Task') node = node.parent
+    if (node && node.from < line.from) {
+      const to = state.doc.line(line.number - 1).to
+      view.dispatch({
+        changes: { from: to, to: prefixEnd },
+        selection: { anchor: to },
         scrollIntoView: true,
         userEvent: 'delete',
       })
@@ -464,6 +575,48 @@ function deleteAtLineStart(view: EditorView): boolean {
   return false
 }
 
+/** 合并相邻的可编辑行，同时跳过目标行本来不可见的容器前缀。 */
+function deleteNextLinePrefix(view: EditorView): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (view.composing || state.readOnly || !range.empty || state.selection.ranges.length !== 1) return false
+  const line = state.doc.lineAt(range.head)
+  if (range.head !== line.to || line.number === state.doc.lines) return false
+  const next = state.doc.lineAt(separatedLineAfter(state, line.to) ?? line.to + 1)
+  const { tree, fmEnd } = getTreeAndFm(state)
+  if (isExcludedLine(state.doc, tree, line.number, fmEnd) || excludedBlockAt(tree, line.to, -1)) return false
+  const end = renderedLinePrefix(state, next)
+  if (isExcludedLine(state.doc, tree, next.number, fmEnd)
+    || excludedBlockAt(tree, next.to, -1)) {
+    // 保持代码等独立块；下一次按键可直接在它的正文中编辑。
+    view.dispatch({ selection: { anchor: end }, scrollIntoView: true, userEvent: 'select' })
+    return true
+  }
+  if (end === next.from) return false
+  const adjustments: { from: number; to: number; insert: string }[] = []
+  const parsed = parseEditableListLine(tree, next.text, next.from)
+  if (parsed) {
+    const item = ancestorAt(tree, next.from + parsed.markerStart, 'ListItem', 1)
+    const parent = parseEditableListLine(tree, line.text, line.from)
+    const width = parent && parent.quoteDepth === parsed.quoteDepth ? parent.lead + parent.markerWidth : 0
+    const delta = width - parsed.lead - parsed.markerWidth
+    const last = item ? state.doc.lineAt(Math.max(item.from, item.to - 1)).number : next.number
+    for (let n = next.number + 1; delta && n <= last; n++) {
+      const child = state.doc.line(n)
+      if (isBlankAfterQuote(child.text)) continue
+      const { from, lead } = subtreeIndent(child, parsed.quoteDepth)
+      if (expandIndent(lead) < parsed.lead + parsed.markerWidth) continue
+      const edit = adjustLeadEdit(lead, delta)
+      adjustments.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
+    }
+  }
+  view.dispatch({
+    changes: [{ from: line.to, to: end, insert: '' }, ...adjustments],
+    selection: { anchor: line.to }, scrollIntoView: true, userEvent: 'delete.forward',
+  })
+  return true
+}
+
 /**
  * Tab / Shift+Tab：
  *   · 单行列表项：按合法父项缩进/退缩进，整棵子树同步升降级；
@@ -473,7 +626,7 @@ function deleteAtLineStart(view: EditorView): boolean {
  */
 function handleTab(view: EditorView, direction: 1 | -1): boolean {
   const { state } = view
-  if (state.selection.ranges.length > 1) return false
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
   const range = state.selection.main
   const { tree, fmEnd } = getTreeAndFm(state)
 
@@ -490,8 +643,10 @@ function handleTab(view: EditorView, direction: 1 | -1): boolean {
 }
 
 /**
- * 查紧贴在当前普通行上方的列表块，算出从顶格到最深列表项正文的逐级对齐列宽（如 `[0, 3, 7]`）。
- * 用于列表项下方插入普通行时，按 Tab 对齐上级列表正文、按 Shift+Tab 一次干净退回。
+ * 当前普通行上方是列表时，算出它可以对齐的列宽（如 `[0, 3, 5]`）：顶格，以及列表项正文的起点。
+ * 上一行有字时，这一行不论缩进多少都接在上一行所在那一项的段落里（懒续行），先对齐那一项的正文，
+ * 此后可以继续缩进；隔着空行时缩进决定归哪一层，每一层的正文各是一档。
+ * 用于 Tab 对齐上级列表正文、Shift+Tab 逐级退回。
  */
 function findContinuationAlign(
   doc: EditorState['doc'],
@@ -499,26 +654,62 @@ function findContinuationAlign(
   fmEnd: number,
   lineNumber: number,
   quoteDepth: number,
-): { levels: number[] } | null {
-  if (lineNumber <= 1) return null
-  const prevBlock = scanListBlock(doc, lineNumber - 1, tree, fmEnd)
-  if (!prevBlock || prevBlock.quoteDepth !== quoteDepth || prevBlock.items.length === 0) return null
-  const cols = new Set<number>([0])
-  let cur: BlockItem | undefined
-  for (let i = prevBlock.items.length - 1; i >= 0; i--) {
-    if (prevBlock.items[i].lineNumber < lineNumber) {
-      cur = prevBlock.items[i]
+): { levels: number[]; step: number } | null {
+  let previous = lineNumber - 1
+  while (previous >= 1 && isBlankAfterQuote(doc.line(previous).text)) previous--
+  if (previous < 1 || isExcludedLine(doc, tree, previous, fmEnd)) return null
+  const line = doc.line(previous)
+  const quotePrefix = QUOTE_PREFIX_RE.exec(line.text)?.[0] ?? ''
+  if (countQuotes(quotePrefix) !== quoteDepth) return null
+  const indent = /^[ \t]*/.exec(line.text.slice(quotePrefix.length))?.[0].length ?? 0
+  let item: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null = tree.resolveInner(line.from + quotePrefix.length + indent, 1)
+  while (item && item.name !== 'ListItem') item = item.parent
+  const columns: number[] = []
+  for (; item; item = item.parent) {
+    if (item.name !== 'ListItem') continue
+    const parsed = parseListLine(doc.lineAt(item.from).text)
+    if (parsed) columns.push(parsed.lead + parsed.markerWidth)
+  }
+  if (columns.length === 0) return null
+  const tight = previous === lineNumber - 1
+  return {
+    levels: [0, ...(tight ? [columns[0]] : columns.reverse())],
+    step: tight ? BULLET_INDENT : 0,
+  }
+}
+
+/** 调整所在项的缩进时，只越过项外的引用；项内的引用标记要随整棵子树移动。 */
+function subtreeIndent(line: Line, outerQuoteDepth: number): { from: number; lead: string } {
+  const text = line.text
+  const quote = /[ \t]*>[ \t]?/y
+  for (let depth = 0; depth < outerQuoteDepth; depth++) {
+    const at = quote.lastIndex
+    if (!quote.test(text)) {
+      quote.lastIndex = at
       break
     }
   }
-  if (!cur) return null
-  while (cur) {
-    cols.add(cur.parsed.lead + cur.parsed.markerWidth)
-    if (cur.parentLine === null) break
-    const parentIdx = prevBlock.itemIndexByLine.get(cur.parentLine)
-    cur = parentIdx !== undefined ? prevBlock.items[parentIdx] : undefined
+  return { from: line.from + quote.lastIndex, lead: /^[ \t]*/.exec(text.slice(quote.lastIndex))![0] }
+}
+
+function subtreeIndentEdits(state: EditorState, start: number, end: number, quoteDepth: number, delta: number) {
+  const specs: { from: number; to: number; insert: string }[] = []
+  for (let n = start; n <= end; n++) {
+    const line = state.doc.line(n)
+    const { from, lead } = subtreeIndent(line, quoteDepth)
+    if (!state.sliceDoc(from + lead.length, line.to)) continue
+    const edit = adjustLeadEdit(lead, delta)
+    if (edit.removeChars || edit.replaceWith) specs.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
   }
-  return { levels: [...cols].sort((a, b) => a - b) }
+  return specs
+}
+
+/** 同一层外部引用里的语法父项决定退缩进后的停靠列。 */
+function outdentParent(state: EditorState, self: ParsedListLine, item: SyntaxNode | null): ParsedListLine | null {
+  let parent = item?.parent
+  while (parent && parent.name !== 'ListItem') parent = parent.parent
+  const parsed = parent ? parseListLine(state.doc.lineAt(parent.from).text) : null
+  return parsed?.quoteDepth === self.quoteDepth ? parsed : null
 }
 
 function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -1): boolean {
@@ -526,7 +717,7 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
   const { tree, fmEnd } = getTreeAndFm(state)
   const range = state.selection.main
   const line = state.doc.line(lineNumber)
-  const self = parseListLine(line.text)
+  const self = parseEditableListLine(tree, line.text, line.from)
 
   if (!self) {
     const quotePrefix = QUOTE_PREFIX_RE.exec(line.text)?.[0] ?? ''
@@ -542,8 +733,9 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
       if (cont) {
         const curCols = expandIndent(leadRaw)
         if (direction === 1 && range.empty && range.head <= bodyFrom + leadRaw.length) {
-          const nextCols = cont.levels.find((c) => c > curCols)
-          if (nextCols === undefined) return true
+          const aligned = cont.levels.find(c => c > curCols)
+          if (aligned === undefined && !cont.step) return true
+          const nextCols = aligned ?? curCols + cont.step
           const replacement = ' '.repeat(nextCols)
           view.dispatch({
             changes: { from: bodyFrom, to: bodyFrom + leadRaw.length, insert: replacement },
@@ -554,7 +746,9 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
           return true
         }
         if (direction === -1 && leadRaw.length > 0) {
-          const prevCols = [...cont.levels].reverse().find((c) => c < curCols) ?? 0
+          const aligned = [...cont.levels].reverse().find(c => c < curCols) ?? 0
+          const prevCols = cont.step && curCols > cont.levels.at(-1)!
+            ? Math.max(aligned, curCols - cont.step) : aligned
           const replacement = ' '.repeat(prevCols)
           const changes = state.changes({ from: bodyFrom, to: bodyFrom + leadRaw.length, insert: replacement })
           const anchor = Math.min(changes.newLength, Math.max(bodyFrom + replacement.length, changes.mapPos(range.head, -1)))
@@ -612,27 +806,37 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
   const block = scanListBlock(state.doc, lineNumber, tree, fmEnd)
   const blockIdx = block?.itemIndexByLine.get(lineNumber)
   const blockItem: BlockItem | null = block && blockIdx !== undefined ? block.items[blockIdx] : null
-  const subtreeEnd = blockItem ? blockItem.subtreeEndLine : lineNumber
+  const actualItem = ancestorAt(tree, line.from + self.markerStart, 'ListItem', 1)
+  const parsedEnd = actualItem ? state.doc.lineAt(Math.max(actualItem.from, actualItem.to - 1)).number : lineNumber
+  const subtreeEnd = Math.max(blockItem?.subtreeEndLine ?? lineNumber, parsedEnd)
 
   if (direction === 1) {
-    // 必须有同一连续块内的上方合法父项；首项或已比上方深 1 级时吃掉 Tab，绝不推成代码块
-    const parent = block ? findIndentParent(block, lineNumber, self.lead) : null
-    if (!parent) return true
+    const previous = actualItem?.prevSibling
+    const tight = block ? findIndentParent(block, lineNumber)?.parsed : undefined
+    const loose = previous?.name === 'ListItem' ? parseListLine(state.doc.lineAt(previous.from).text) : null
+    const parent = tight ?? loose
+    if (!parent) {
+      // 没有可成为父项的同级项时，Tab 在空项正文中插入一个制表符。
+      if (!self.isEmpty || !range.empty || subtreeEnd !== lineNumber) return true
+      const at = Math.max(range.head, line.from + self.contentOffset)
+      view.dispatch({
+        changes: { from: at, insert: '\t' },
+        selection: { anchor: at + 1 },
+        scrollIntoView: true,
+        userEvent: 'input',
+      })
+      return true
+    }
 
-    const step = parent.parsed.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
-    const targetLead = Math.max(parent.parsed.lead + parent.parsed.markerWidth, parent.parsed.lead + step)
+    const step = parent.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
+    const targetLead = Math.max(parent.lead + parent.markerWidth, parent.lead + step)
     const delta = targetLead - self.lead
     if (delta <= 0) return true
 
-    const specs: { from: number; to: number; insert: string }[] = []
-    for (let ln = lineNumber; ln <= subtreeEnd; ln++) {
-      const subLine = state.doc.line(ln)
-      const qLen = QUOTE_PREFIX_RE.exec(subLine.text)?.[0].length ?? 0
-      const leadRaw = /^[ \t]*/.exec(subLine.text.slice(qLen))?.[0] ?? ''
-      const edit = adjustLeadEdit(leadRaw, delta)
-      const at = subLine.from + qLen
-      specs.push({ from: at, to: at + edit.removeChars, insert: edit.replaceWith })
-    }
+    const specs = subtreeIndentEdits(state, lineNumber, subtreeEnd, self.quoteDepth, delta)
+    if (!tight && self.kind === 'ordered') specs.splice(1, 0, {
+      from: line.from + self.markerStart, to: line.from + self.markerStart + self.digits.length, insert: '1',
+    })
     const changes = state.changes(specs)
     const anchor = Math.min(changes.newLength, Math.max(0, changes.mapPos(range.head, 1)))
     view.dispatch({
@@ -647,19 +851,19 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
   // Shift+Tab 退缩进
   if (self.lead === 0) return true
   const parent = block ? findOutdentTarget(block, lineNumber) : null
-  const targetLead = parent ? parent.parsed.lead : 0
+  const semanticParent = outdentParent(state, self, actualItem)
+  const acrossBlank = parent ? null : semanticParent
+  const targetLead = semanticParent?.lead ?? (actualItem ? 0 : parent?.parsed.lead ?? 0)
   const delta = self.lead - targetLead
   if (delta <= 0) return true
 
-  const specs: { from: number; to: number; insert: string }[] = []
-  for (let ln = lineNumber; ln <= subtreeEnd; ln++) {
-    const subLine = state.doc.line(ln)
-    const qLen = QUOTE_PREFIX_RE.exec(subLine.text)?.[0].length ?? 0
-    const leadMatch = /^[ \t]*/.exec(subLine.text.slice(qLen))?.[0] ?? ''
-    const edit = adjustLeadEdit(leadMatch, -delta)
-    if (edit.removeChars > 0 || edit.replaceWith !== '') {
-      specs.push({ from: subLine.from + qLen, to: subLine.from + qLen + edit.removeChars, insert: edit.replaceWith })
-    }
+  const specs = subtreeIndentEdits(state, lineNumber, subtreeEnd, self.quoteDepth, -delta)
+  if (acrossBlank?.kind === 'ordered' && self.kind === 'ordered' && acrossBlank.delim === self.delim) {
+    specs.splice(1, 0, {
+      from: line.from + self.markerStart,
+      to: line.from + self.markerStart + self.digits.length,
+      insert: String(parseOrderDigits(acrossBlank.digits) + 1),
+    })
   }
   if (specs.length === 0) return true
   const changes = state.changes(specs)
@@ -689,7 +893,8 @@ function indentMultiLineSelection(
   let firstParsed: ParsedListLine | null = null
   for (let ln = startLineNum; ln <= endLineNum; ln++) {
     if (isExcludedLine(state.doc, tree, ln, fmEnd)) continue
-    const parsed = parseListLine(state.doc.line(ln).text)
+    const line = state.doc.line(ln)
+    const parsed = parseEditableListLine(tree, line.text, line.from)
     if (parsed) {
       firstListLine = ln
       firstParsed = parsed
@@ -699,36 +904,46 @@ function indentMultiLineSelection(
   if (firstListLine < 0 || !firstParsed) return false
 
   // 确认整批里第一条列表项在 direction === 1 时上方存在父项（避免把列表首项推进代码块）
-  let indentStep = firstParsed.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
+  let indentStep = 0
+  let indentBlock: ListBlock | null = null
+  let indentList: SyntaxNode | null = null
   if (direction === 1) {
-    const block = scanListBlock(state.doc, firstListLine, tree, fmEnd)
-    const parent = block ? findIndentParent(block, firstListLine, firstParsed.lead) : null
+    indentBlock = scanListBlock(state.doc, firstListLine, tree, fmEnd)
+    const mark = state.doc.line(firstListLine).from + firstParsed.markerStart
+    const firstItem = ancestorAt(tree, mark, 'ListItem', 1)
+    indentList = firstItem?.parent ?? null
+    const previous = firstItem?.prevSibling
+    const parent = (indentBlock ? findIndentParent(indentBlock, firstListLine)?.parsed : undefined)
+      ?? (previous?.name === 'ListItem' ? parseListLine(state.doc.lineAt(previous.from).text) : null)
     if (!parent) return true
-    const step = parent.parsed.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
-    indentStep = Math.max(parent.parsed.lead + parent.parsed.markerWidth, parent.parsed.lead + step) - firstParsed.lead
+    const step = parent.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
+    indentStep = Math.max(parent.lead + parent.markerWidth, parent.lead + step) - firstParsed.lead
     if (indentStep <= 0) return true
   }
 
   const specs: { from: number; to: number; insert: string }[] = []
-  for (let ln = startLineNum; ln <= endLineNum; ln++) {
-    if (isExcludedLine(state.doc, tree, ln, fmEnd)) continue
+  let subtreeEnd = 0
+  let quoteDepth = 0
+  let delta = 0
+  for (let ln = firstListLine; ln <= Math.max(endLineNum, subtreeEnd); ln++) {
     const line = state.doc.line(ln)
-    const qLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
-    if (line.text.slice(qLen).trim() === '') continue
-    if (direction === 1) {
-      const leadRaw = /^[ \t]*/.exec(line.text.slice(qLen))?.[0] ?? ''
-      const edit = adjustLeadEdit(leadRaw, indentStep)
-      const at = line.from + qLen
-      specs.push({ from: at, to: at + edit.removeChars, insert: edit.replaceWith })
-    } else {
-      const parsed = parseListLine(line.text)
-      const step = parsed?.kind === 'bullet' ? BULLET_INDENT : ORDERED_INDENT
-      const leadMatch = /^[ \t]*/.exec(line.text.slice(qLen))?.[0] ?? ''
-      const edit = adjustLeadEdit(leadMatch, -step)
-      if (edit.removeChars > 0 || edit.replaceWith !== '') {
-        specs.push({ from: line.from + qLen, to: line.from + qLen + edit.removeChars, insert: edit.replaceWith })
-      }
+    if (ln > subtreeEnd) {
+      if (isExcludedLine(state.doc, tree, ln, fmEnd)) continue
+      const parsed = parseEditableListLine(tree, line.text, line.from)
+      if (!parsed) continue
+      const item = ancestorAt(tree, line.from + parsed.markerStart, 'ListItem', 1)
+      // 整批只移动这组同级项及其子树。跨选的正文和其它列表不能变成它的续段。
+      if (direction === 1 && ln !== firstListLine && !indentBlock?.itemIndexByLine.has(ln)
+        && !(indentList && item?.parent?.from === indentList.from && item.parent.to === indentList.to)) continue
+      quoteDepth = parsed.quoteDepth
+      if (item) subtreeEnd = state.doc.lineAt(Math.max(item.from, item.to - 1)).number
+      delta = direction === 1 ? indentStep : Math.min(0, (outdentParent(state, parsed, item)?.lead ?? 0) - parsed.lead)
     }
+    if (!delta) continue
+    const { from, lead } = subtreeIndent(line, quoteDepth)
+    if (!state.sliceDoc(from + lead.length, line.to)) continue
+    const edit = adjustLeadEdit(lead, delta)
+    if (edit.removeChars || edit.replaceWith) specs.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
   }
 
   if (specs.length === 0) return true
@@ -744,21 +959,20 @@ function indentMultiLineSelection(
 }
 
 /**
- * Home / Cmd+Left：在有序列表项的第一视觉行上落到正文首字前（而不是 `1.` 左边）；
+ * Home / Cmd+Left：在带渲染前缀的第一视觉行上落到正文首字前；
  * 软折行到第二+视觉行时保留回到当前视觉行首的原生行为。
  */
-function moveOrderedLineStart(view: EditorView, select: boolean): boolean {
+function moveRenderedLineStart(view: EditorView, select: boolean): boolean {
   const { state } = view
   if (state.selection.ranges.length > 1) return false
   const range = state.selection.main
-  const { tree, fmEnd } = getTreeAndFm(state)
   const line = state.doc.lineAt(range.head)
-  const self = isActiveOrderedListLine(state.doc, tree, line.number, fmEnd)
-  if (!self) return false
+  const contentStart = renderedLinePrefix(state, line)
+  if (contentStart === line.from) return false
   // 软折行下先测当前视觉行首，只有回到物理行首（即在第一视觉行）时才重定向到正文首字前
   const boundary = view.moveToLineBoundary(range, false)
-  if (boundary.head > line.from + self.contentOffset) return false
-  const target = line.from + self.contentOffset
+  if (boundary.head > contentStart) return false
+  const target = contentStart
   view.dispatch({
     selection: select ? EditorSelection.range(range.anchor, target) : EditorSelection.cursor(target),
     scrollIntoView: true,
@@ -767,17 +981,15 @@ function moveOrderedLineStart(view: EditorView, select: boolean): boolean {
   return true
 }
 
-/** ArrowLeft / Option+Left：从有序列表正文首字前按左，直接跳到上一行末尾，不落进 `1.` 左边。 */
-function moveOrderedLeft(view: EditorView): boolean {
+/** ArrowLeft / Option+Left：从正文首字前按左，直接跨过渲染前缀到上一行末尾。 */
+function moveRenderedLeft(view: EditorView): boolean {
   const { state } = view
   if (state.selection.ranges.length > 1) return false
   const range = state.selection.main
   if (!range.empty) return false
-  const { tree, fmEnd } = getTreeAndFm(state)
   const line = state.doc.lineAt(range.head)
-  const self = isActiveOrderedListLine(state.doc, tree, line.number, fmEnd)
-  if (!self) return false
-  const contentStart = line.from + self.contentOffset
+  const contentStart = renderedLinePrefix(state, line)
+  if (contentStart === line.from) return false
   if (range.head > contentStart) return false
   const target = line.number > 1 ? state.doc.line(line.number - 1).to : contentStart
   view.dispatch({
@@ -788,66 +1000,11 @@ function moveOrderedLeft(view: EditorView): boolean {
   return true
 }
 
-/** ArrowRight：在行尾按右且下一行是有序列表项时，一步跨过下一行 `2. ` 落到正文首字前。 */
-function moveOrderedRight(view: EditorView): boolean {
-  const { state } = view
-  if (state.selection.ranges.length > 1) return false
-  const range = state.selection.main
-  if (!range.empty) return false
-  const { tree, fmEnd } = getTreeAndFm(state)
-  const line = state.doc.lineAt(range.head)
-  if (range.head !== line.to || line.number >= state.doc.lines) return false
-  const nextLine = state.doc.line(line.number + 1)
-  const nextSelf = isActiveOrderedListLine(state.doc, tree, nextLine.number, fmEnd)
-  if (!nextSelf) return false
-  const target = nextLine.from + nextSelf.contentOffset
-  view.dispatch({
-    selection: EditorSelection.cursor(target),
-    scrollIntoView: true,
-    userEvent: 'select',
-  })
-  return true
-}
-
-/**
- * 渲染模式下光标守护：
- * 鼠标点击（`select.pointer`）或键盘上下移动（`select`）把空光标落进受保护有序列表行
- * 左侧缩进空白或序号 `1. ` 前缀里时，自动落到正文首字前，避免误打出 `你好1. 甲`
- * 或把 `1.` 敲成 `10.` 触发整张表重排；多光标时逐个修正而不销毁其余光标。
- * 程序化 `dispatch({ selection })`（无 userEvent）放行，不影响测试与源码操作。
- */
-const orderedSelectionGuard = EditorState.transactionFilter.of((tr) => {
-  if (tr.docChanged || !tr.selection) return tr
-  const event = tr.annotation(Transaction.userEvent)
-  if (!event || !event.startsWith('select')) return tr
-  const doc = tr.startState.doc
-  const tree = syntaxTree(tr.startState)
-  const fmEnd = frontmatterEnd(doc)
-  let changed = false
-  const nextRanges = tr.selection.ranges.map((r) => {
-    if (!r.empty) return r
-    const line = doc.lineAt(r.head)
-    const self = isActiveOrderedListLine(doc, tree, line.number, fmEnd)
-    if (!self) return r
-    const contentStart = line.from + self.contentOffset
-    if (r.head >= contentStart) return r
-    changed = true
-    return EditorSelection.cursor(contentStart, r.assoc, r.bidiLevel ?? undefined, r.goalColumn)
-  })
-  if (!changed) return tr
-  return {
-    selection: EditorSelection.create(nextRanges, tr.selection.mainIndex),
-    effects: tr.effects,
-    userEvent: event,
-    scrollIntoView: tr.scrollIntoView,
-  }
-})
-
 /**
  * 双击有序列表序号（`.cm-md-listmark`）：直接选中纯数字区间，方便修改列表起始号
- * （改完由 list-renumber 同事务顺延同组后续项）。单击仍走 orderedSelectionGuard 落正文首字前。
+ * （改完由 list-renumber 同事务顺延同组后续项）。单击仍走 渲染前缀规则落正文首字前。
  * 用 domEventHandlers 直接 dispatch 而非 mouseSelectionStyle，避免 CM6 把选区右端按
- * listPrefixAtomicRanges 扩到 `. ` 后面。
+ * 渲染前缀原子区间扩到 `. ` 后面。
  */
 const selectOrderedMarkOnDoubleClick = Prec.high(EditorView.domEventHandlers({
   mousedown(event, view) {
@@ -881,21 +1038,21 @@ const selectOrderedMarkOnDoubleClick = Prec.high(EditorView.domEventHandlers({
 
 export const listInput: Extension = [
   selectOrderedMarkOnDoubleClick,
-  orderedSelectionGuard,
+  strippedItemField,
   Prec.high(keymap.of([
     { key: 'Enter', run: handleEnter },
     { key: 'Shift-Enter', run: handleShiftEnter },
     { key: 'Backspace', run: deleteTaskBox },
     { key: 'Backspace', run: deleteAtLineStart },
-    { key: 'Backspace', run: deleteMarkupBackward },
+    { key: 'Backspace', run: view => !view.state.readOnly && !view.composing && deleteMarkupBackward(view) },
+    { key: 'Delete', run: deleteNextLinePrefix },
     { key: 'Tab', run: (view) => handleTab(view, 1) },
     { key: 'Shift-Tab', run: (view) => handleTab(view, -1) },
-    { key: 'Home', run: (view) => moveOrderedLineStart(view, false) },
-    { key: 'Shift-Home', run: (view) => moveOrderedLineStart(view, true) },
-    { key: 'Mod-ArrowLeft', run: (view) => moveOrderedLineStart(view, false) },
-    { key: 'Shift-Mod-ArrowLeft', run: (view) => moveOrderedLineStart(view, true) },
-    { key: 'ArrowLeft', run: moveOrderedLeft },
-    { key: 'Alt-ArrowLeft', run: moveOrderedLeft },
-    { key: 'ArrowRight', run: moveOrderedRight },
+    { key: 'Home', run: (view) => moveRenderedLineStart(view, false) },
+    { key: 'Shift-Home', run: (view) => moveRenderedLineStart(view, true) },
+    { key: 'Mod-ArrowLeft', run: (view) => moveRenderedLineStart(view, false) },
+    { key: 'Shift-Mod-ArrowLeft', run: (view) => moveRenderedLineStart(view, true) },
+    { key: 'ArrowLeft', run: moveRenderedLeft },
+    { key: 'Alt-ArrowLeft', run: moveRenderedLeft },
   ])),
 ]

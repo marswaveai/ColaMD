@@ -5,7 +5,7 @@ import { Decoration, EditorView, WidgetType, keymap, type BlockWrapper, type Dec
 import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
-import { parseListLine } from './list-model'
+import { isDeeperEmptyQuote, parseListLine } from './list-model'
 
 interface Block {
   from: number
@@ -638,6 +638,14 @@ export function hiddenRangeAt(state: EditorState, pos: number): { from: number; 
   return state.field(paragraphLayoutField, false) ? cursorRangeAt(state, pos) ?? null : null
 }
 
+/** Delete 等按键取下一条可见行的起点，分隔中藏着的源码行不算。 */
+export function separatedLineAfter(state: EditorState, pos: number): number | undefined {
+  const layout = state.field(paragraphLayoutField, false)
+  if (!layout) return
+  return findRange(layout.gaps, pos, pos, (from, _right, mark) =>
+    from === pos ? from + mark.hidden + 1 : undefined)
+}
+
 // atomicRanges 管方向键；这里只修正直接交互产生的单光标落点。
 // 程序定位、历史恢复和多选区的精确位置由调用方负责，不能按主光标猜方向。
 const visibleSelection = EditorState.transactionFilter.of(tr => {
@@ -750,6 +758,7 @@ function separatorBackspace(view: EditorView): boolean {
   const gap = findRange(state.field(paragraphLayoutField).gaps, range.head, range.head,
     (from, right, mark) => right === range.head ? gapOf(from, right, mark) : undefined)
   if (!gap || !/^\n[ \t>\n]*$/.test(state.doc.sliceString(gap.from, gap.right))) return false
+  if (isDeeperEmptyQuote(state.doc, state.doc.lineAt(range.head).number)) return false
   view.dispatch({
     changes: { from: gap.from, to: gap.right },
     selection: { anchor: gap.from }, userEvent: 'delete.backward', scrollIntoView: true,
