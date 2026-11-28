@@ -49,6 +49,7 @@ function fixture() {
     '',
     '普通段落，含 **加粗**、*斜体*、~~删除线~~、`行内代码`、==高亮==、',
     '[链接文字](https://example.com/a) 和 [站内跳转](#一级标题)。',
+    '[相对链接](neighbor.html) 和 [普通文字](example-unsupported:sample)。',
     '',
     'NEEL 前半段的锚点。',
     '',
@@ -389,6 +390,20 @@ const MEASURE = `(() => {
         : ''
       return {
         size: out.length,
+        listGeometry: (() => {
+          const article = document.createElement('article')
+          article.className = 'colamd-document'
+          article.innerHTML = '<ul><li>甲<ul><li>乙<ul><li>丙</li></ul></li></ul></li></ul>'
+          document.body.appendChild(article)
+          const left = article.firstChild.getBoundingClientRect().left
+          const positions = [...article.querySelectorAll('li')].map(li => {
+            const range = document.createRange()
+            range.selectNodeContents(li.firstChild)
+            return [li.getBoundingClientRect().left - left, range.getBoundingClientRect().left - left]
+          })
+          article.remove()
+          return positions
+        })(),
         codeColor: (() => {
           const article = document.createElement('article')
           article.className = 'colamd-document'
@@ -404,6 +419,8 @@ const MEASURE = `(() => {
         img: /<img[^>]+src/i.test(out),
         mermaid: q('.cm-md-mermaid-ready svg').some((svg) => out.includes(svg.outerHTML)),
         anchor: /<a[^>]+href/i.test(out),
+        safeLinks: out.includes('href="https://example.com/a"') && out.includes('href="#一级标题"') &&
+          out.includes('href="neighbor.html"') && out.includes('普通文字') && !out.includes('example-unsupported:'),
         list: /<ul>|<ol>/i.test(out),
         code: /<pre><code>/i.test(out),
         // 这段代码住在模板字符串里，反引号和反斜杠都得再转一层（下面 rgba 那条同理）
@@ -1574,6 +1591,7 @@ function main() {
         m.exportHtml.strong && m.exportHtml.em && m.exportHtml.anchor && m.exportHtml.list &&
         m.exportHtml.code && m.exportHtml.table && m.exportHtml.quote && m.exportHtml.heading,
         `strong=${m.exportHtml.strong} em=${m.exportHtml.em} a=${m.exportHtml.anchor} ul=${m.exportHtml.list} pre=${m.exportHtml.code} table=${m.exportHtml.table} quote=${m.exportHtml.quote} h1=${m.exportHtml.heading}`)
+      check('导出的 HTML 保留网页、锚点和相对链接，未知协议只保留文字', m.exportHtml.safeLinks)
       check('导出的 HTML 代码块不残留收尾反引号', m.exportHtml.codeFenceFree === true, 'pre code 里无 ``` 残留')
       // #199：块级 widget 不能用上下外边距占位，且屏幕上每一行的位置必须等于 CodeMirror
       // 记的位置，否则鼠标点正文时光标落到下一行。
@@ -1585,6 +1603,9 @@ function main() {
         `cm-md 类名残留=${m.exportHtml.cmClass}[${m.exportHtml.cmClassNames}] cm-line 残留=${m.exportHtml.cmLine} 属性区残留=${m.exportHtml.frontmatter}`)
       check('导出的 HTML 保留 Mermaid 图表', m.exportHtml.mermaid === true, 'HTML 中缺少编辑器已渲染的 SVG')
       check('导出的 HTML 带图片', m.exportHtml.img === true, `img=${m.exportHtml.img} 长度=${m.exportHtml.size}`)
+      check('HTML 列表首层顶格、每层 1.5em、正文悬挂 1.05em',
+        m.exportHtml.listGeometry.every(([marker, text], depth) =>
+          marker === depth * 24 && Math.abs(text - marker - 16.8) < 0.02), JSON.stringify(m.exportHtml.listGeometry))
       check('HTML 导出代码文字沿用编辑器配色', m.exportHtml.codeColor.exported === m.exportHtml.codeColor.editor,
         `导出=${m.exportHtml.codeColor.exported} 编辑器=${m.exportHtml.codeColor.editor}`)
 

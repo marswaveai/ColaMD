@@ -126,8 +126,18 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   }
   if (classes.contains('cm-md-link')) {
     const href = node.getAttribute('data-href') ?? ''
-    // 为 a、mark 补齐继承的文字颜色，避免浏览器默认色覆盖。
-    return `<a href="${escapeAttribute(href)}"${inlineStyleAttribute(node, inheritedColor)}>${childrenHTML(node, color)}</a>`
+    // Resolve relative links against an inert base when checking the scheme.
+    // Retain the original path and anchor in the exported HTML.
+    try {
+      const protocol = new URL(href, 'https://colamd.invalid/').protocol
+      if (['http:', 'https:', 'mailto:', 'tel:', 'file:'].includes(protocol)) {
+        // 为 a、mark 补齐继承的文字颜色，避免浏览器默认色覆盖。
+        return `<a href="${escapeAttribute(href)}"${inlineStyleAttribute(node, inheritedColor)}>${childrenHTML(node, color)}</a>`
+      }
+    } catch {
+      // Invalid URL: keep the link text and formatting.
+    }
+    return withInlineStyle(node, childrenHTML(node, color))
   }
   if (classes.contains('cm-md-footnote-ref')) {
     return `<sup${inlineStyleAttribute(node)}>${escapeText(node.textContent ?? '')}</sup>`
@@ -136,7 +146,8 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
   if (classes.contains('cm-md-math-source')) {
     return mathSourceHTML(node.textContent ?? '', !!node.closest('.cm-md-table-cell'))
   }
-  // 公式（KaTeX）、mermaid 图、图片：它们已经是能独立成立的 HTML，原样带走
+  if (classes.contains('cm-md-mermaid-ready')) return node.querySelector('svg')?.outerHTML ?? ''
+  // 公式（KaTeX）与图片已经能独立显示，保留其 HTML。
   if (classes.contains('cm-md-math') || classes.contains('cm-md-mermaid')) {
     return node.innerHTML
   }
@@ -271,7 +282,7 @@ function renderOwnedList(nodes: Node[], depth: number, quoteDepth: number, wrapT
     const tag = first.start === undefined ? 'ul' : 'ol'
     html += first.start !== undefined && first.start !== 1 ? `<ol start="${first.start}">` : `<${tag}>`
     while (index < nodes.length && listContext(nodes[index])![depth].list === first.list) {
-      const item = listContext(nodes[index])![depth].item
+      const { item, start } = listContext(nodes[index])![depth]
       const group: Node[] = []
       while (index < nodes.length) {
         const path = listContext(nodes[index])![depth]
@@ -281,7 +292,12 @@ function renderOwnedList(nodes: Node[], depth: number, quoteDepth: number, wrapT
       const body = blocksHTML(group, wrapTables, depth, quoteDepth)
       // 单段紧凑列表沿用原来的 li>文字；多块列表保留段落边界。
       const singleParagraph = body.startsWith('<p>') && body.indexOf('</p>') === body.length - 4
-      html += `<li>${singleParagraph ? body.slice(3, -4).trimStart() : body}</li>`
+      const content = singleParagraph ? body.slice(3, -4).trimStart() : body
+      const digits = Math.min(4, String(start ?? 1).length)
+      const task = wrapTables && sourceLine(group[0])?.classList.contains('cm-md-li-task')
+        ? /^(?:<p>)?([☐☑])/.exec(content)?.[1] : undefined
+      const attrs = task ? ` data-task` : wrapTables && digits > 1 ? ` data-digits="${digits}"` : ''
+      html += `<li${attrs}>${task ? content.replace(task, `<span class="colamd-task">${task}</span>`) : content}</li>`
     }
     html += `</${tag}>`
   }
@@ -299,6 +315,8 @@ function isCodeFenceEnd(line: HTMLElement): boolean {
 }
 
 function renderCode(lines: HTMLElement[]): string {
+  const failedDiagram = lines[0]?.querySelector('.cm-md-mermaid-failed > code')
+  if (failedDiagram) return `<pre><code>${escapeText(failedDiagram.textContent ?? '')}</code></pre>`
   // 选区只伸进了开头的围栏行：一行代码也没选，不交出一个空代码块
   if (lines.length === 1 && isCodeFenceStart(lines[0])) return ''
   // 第一行是首行围栏，最后一行是收尾围栏；若选区只截取内部几行，则不截断内容

@@ -1197,11 +1197,32 @@ ipcMain.handle('save-file-as', async (event, content: string, expectedPath?: str
   return ok ? result.filePath : null
 })
 
-ipcMain.handle('export-docx', async (event, payload: unknown) => {
-  const win = getWinFromEvent(event)
+// A window has one export dialog and one live print layout.
+const exportingWindows = new WeakSet<BrowserWindow>()
+
+function handleExport<T extends unknown[]>(
+  channel: string,
+  run: (win: BrowserWindow, ...args: T) => Promise<boolean>,
+): void {
+  ipcMain.handle(channel, async (event, ...args: T) => {
+    const win = getWinFromEvent(event)
+    if (!win || exportingWindows.has(win)) return false
+    exportingWindows.add(win)
+    try {
+      return await run(win, ...args)
+    } finally {
+      exportingWindows.delete(win)
+    }
+  })
+}
+
+handleExport('export-docx', async (win, payload: unknown) => {
   const content = typeof payload === 'object' && payload !== null ? (payload as { content?: unknown }).content : payload
   const images = typeof payload === 'object' && payload !== null ? (payload as { images?: unknown }).images : undefined
-  if (!win || typeof content !== 'string') return false
+  if (typeof content !== 'string') return false
+  const sourcePath = getState(win).filePath
+  const expectedPath = typeof payload === 'object' && payload !== null ? (payload as { sourcePath?: unknown }).sourcePath : undefined
+  if (expectedPath !== undefined && expectedPath !== sourcePath) return false
   win.show()
   win.focus()
   const diagramImages = images && typeof images === 'object' && !Array.isArray(images)
@@ -1218,7 +1239,7 @@ ipcMain.handle('export-docx', async (event, payload: unknown) => {
   if (result.canceled || !result.filePath) return false
   try {
     const { markdownToDocx } = await import('./docx-export')
-    await writeFile(result.filePath, await markdownToDocx({ content, sourcePath: getState(win).filePath, images: diagramImages }))
+    await writeFile(result.filePath, await markdownToDocx({ content, sourcePath, images: diagramImages }))
     shell.showItemInFolder(result.filePath)
     return true
   } catch (error) {
@@ -1233,12 +1254,12 @@ ipcMain.handle('export-docx', async (event, payload: unknown) => {
   }
 })
 
-ipcMain.handle('export-image', async (event, snapshot: unknown, preset: unknown) => {
-  const win = getWinFromEvent(event)
-  if (!win || (preset !== 'desktop' && preset !== 'mobile') || !snapshot || typeof snapshot !== 'object') return false
+handleExport('export-image', async (win, snapshot: unknown, preset: unknown) => {
+  if ((preset !== 'desktop' && preset !== 'mobile') || !snapshot || typeof snapshot !== 'object') return false
+  const { html, styles, bodyClass, background, tableLayout, sourcePath } = snapshot as Record<string, unknown>
+  if (sourcePath !== undefined && sourcePath !== getState(win).filePath) return false
   win.show()
   win.focus()
-  const { html, styles, bodyClass, background, tableLayout } = snapshot as { tableLayout?: unknown; html?: unknown; styles?: unknown; bodyClass?: unknown; background?: unknown }
   if (typeof html !== 'string' || typeof styles !== 'string' || typeof bodyClass !== 'string' || typeof background !== 'string') return false
   if (tableLayout !== undefined && (typeof tableLayout !== 'string' || !/^\d*$/.test(tableLayout))) return false
   const baseName = suggestFileName(win) ?? 'untitled'
@@ -1290,111 +1311,105 @@ ipcMain.handle('export-image', async (event, snapshot: unknown, preset: unknown)
   }
 })
 
-ipcMain.handle('export-pdf', async (event) => {
-  const win = getWinFromEvent(event)
-  if (!win) return false
-  const result = await dialog.showSaveDialog(win, {
-    title: uiText('导出 PDF', 'Export PDF'),
-    buttonLabel: uiText('导出', 'Export'),
-    nameFieldLabel: uiText('文件名：', 'File name:'),
-    defaultPath: suggestSavePath(win, suggestFileName(win)),
-    filters: [{ name: 'PDF', extensions: ['pdf'] }]
-  })
-  if (result.canceled || !result.filePath) return false
-
+async function printDocumentPDF(win: BrowserWindow): Promise<Buffer> {
+  const background = await win.webContents.executeJavaScript('getComputedStyle(document.body).backgroundColor') as string
+  const cssKey = await win.webContents.insertCSS(
+    `@media print {
+      /* The margins are the page's, so they repeat, and the page carries the
+         theme background: without it the margin area stays paper white and a
+         warm or dark theme ends up with a bright frame around every page. */
+      @page { margin: 20mm 18mm; background: ${background}; }
+      html, body, #editor { height: auto !important; overflow: visible !important; background: ${background} !important; }
+      /* 光标与选区是编辑器的东西，不是文档的内容。 */
+      .cm-cursor, .cm-cursorLayer, .cm-selectionLayer, .cm-selectionBackground { display: none !important; }
+    }`
+  )
+  let spacingCSSKey: string | undefined
   try {
-    const background = await win.webContents.executeJavaScript('getComputedStyle(document.body).backgroundColor') as string
-    // 打印的是这个窗口本身，所以先把编辑器的痕迹收起来：光标、选区、以及当前行
-    // 因为「正在编辑」而显形的源码都不该上纸。
-    await win.webContents.executeJavaScript('window.__colamdPrintExport?.enter()').catch(() => {})
-    const cssKey = await win.webContents.insertCSS(
+    // 底部输入留白不能另起一页；user !important 才能覆盖任意主题的 author !important。
+    // 只把间距放在 user origin：Chromium 不应用该 origin 的 @page，页边距须留在上面。
+    spacingCSSKey = await win.webContents.insertCSS(
       `@media print {
-        /* The margins are the page's, so they repeat, and the page carries the
-           theme background: without it the margin area stays paper white and a
-           warm or dark theme ends up with a bright frame around every page. */
-        @page { margin: 20mm 18mm; background: ${background}; }
-        html, body, #editor { height: auto !important; overflow: visible !important; background: ${background} !important; }
-        /* 光标与选区是编辑器的东西，不是文档的内容。 */
-        .cm-cursor, .cm-cursorLayer, .cm-selectionLayer, .cm-selectionBackground { display: none !important; }
-        /* A cell has to break a long token (JSON, a URL) instead of forcing the
-           table wider than the page: one unbreakable string sets a minimum width
-           the table cannot go below, and the last column ends up cut off at the
-           paper's edge (#108). The table already carries width: 100% in the
-           theme; this is what lets it actually shrink to that width. */
-        #editor .cm-md-table-cell { overflow-wrap: anywhere !important; word-break: break-word !important; }
-      }`
+        #editor { margin: 0 !important; padding: 0 !important; }
+        #editor .cm-content { margin-bottom: 0 !important; padding-bottom: 0 !important; }
+        /* A final newline can leave an editable line box after the last block.
+           Keep blank lines inside the document and lines with block decoration. */
+        #editor .cm-content > :nth-last-child(1 of :not(.cm-line:has(> br:only-child):not(.cm-md-codeblock, .cm-md-blockquote))) ~ .cm-line {
+          display: none !important;
+        }
+      }`,
+      { cssOrigin: 'user' }
     )
-    let spacingCSSKey: string | undefined
-    try {
-      // 底部输入留白不能另起一页；user !important 才能覆盖任意主题的 author !important。
-      // 只把间距放在 user origin：Chromium 不应用该 origin 的 @page，页边距须留在上面。
-      spacingCSSKey = await win.webContents.insertCSS(
-        `@media print {
-          #editor { margin: 0 !important; padding: 0 !important; }
-          #editor .cm-content { margin-bottom: 0 !important; padding-bottom: 0 !important; }
-        }`,
-        { cssOrigin: 'user' }
-      )
-      const pdfData = await win.webContents.printToPDF({
-        margins: { top: 0, bottom: 0, left: 0, right: 0 },
-        printBackground: true,
-        pageSize: 'A4'
-      })
-      await writeFile(result.filePath, pdfData)
-      return true
-    } finally {
-      if (spacingCSSKey) await win.webContents.removeInsertedCSS(spacingCSSKey)
-      await win.webContents.removeInsertedCSS(cssKey)
-    }
-  } catch {
-    return false
-  } finally {
-    await win.webContents.executeJavaScript('window.__colamdPrintExport?.exit()').catch(() => {})
-  }
-})
-
-// 导出幻灯片 PDF (File → Export Slides PDF). One `---` is one sheet, 16:9, on the
-// theme's own paper: the deck, as something you can carry anywhere. The renderer
-// owns the page — it has the stylesheet and the measurement — and this side owns
-// the file and the dialog. The renderer is asked to become paper only once the
-// destination is chosen: a document laid out as sheets behind a save dialog
-// reads as the app having come apart.
-async function exportSlidesPDF(win: BrowserWindow | null): Promise<boolean> {
-  if (!win || win.isDestroyed()) return false
-  const base = suggestFileName(win)
-  const result = await dialog.showSaveDialog(win, {
-    title: uiText('导出幻灯片 PDF', 'Export Slides PDF'),
-    buttonLabel: uiText('导出', 'Export'),
-    nameFieldLabel: uiText('文件名：', 'File name:'),
-    defaultPath: suggestSavePath(win, base ? `${base}-slides` : 'slides'),
-    filters: [{ name: 'PDF', extensions: ['pdf'] }]
-  })
-  if (result.canceled || !result.filePath) return false
-
-  const sheet = await win.webContents
-    .executeJavaScript('window.__colamdSlidesExport ? window.__colamdSlidesExport.enter() : false')
-    .catch(() => false) as { width: number; height: number } | false
-  if (!sheet) return false
-
-  // 幻灯片也是文档：光标、选区、当前行显形的源码都不该上纸。
-  await win.webContents.executeJavaScript('window.__colamdPrintExport?.enter()').catch(() => {})
-
-  try {
-    const pdfData = await win.webContents.printToPDF({
+    return await win.webContents.printToPDF({
       margins: { top: 0, bottom: 0, left: 0, right: 0 },
       printBackground: true,
-      preferCSSPageSize: true,
-      pageSize: { width: sheet.width, height: sheet.height }
+      pageSize: 'A4'
     })
-    await writeFile(result.filePath, pdfData)
-    return true
-  } catch {
-    return false
   } finally {
-    await win.webContents.executeJavaScript('window.__colamdPrintExport?.exit()').catch(() => {})
-    await win.webContents.executeJavaScript('window.__colamdSlidesExport?.exit()').catch(() => {})
+    if (spacingCSSKey) await win.webContents.removeInsertedCSS(spacingCSSKey)
+    await win.webContents.removeInsertedCSS(cssKey)
   }
 }
+
+handleExport('export-pdf', async (win, mode: unknown, exportId: unknown) => {
+  const slides = mode === true
+  const wc = win.webContents
+  let job: { id: number; sourcePath: string | null } | null | undefined
+  try {
+    const sourcePath = getState(win).filePath
+    job = await wc.executeJavaScript(typeof exportId === 'number' && Number.isSafeInteger(exportId)
+      ? `window.__colamdPrintExport?.claim(${exportId})`
+      : 'window.__colamdPrintExport?.begin()')
+    if (!job || job.sourcePath !== sourcePath || sourcePath !== getState(win).filePath) return false
+    const isCurrent = `window.__colamdPrintExport?.isCurrent(${job.id})`
+    const base = suggestFileName(win)
+    const result = await dialog.showSaveDialog(win, {
+      title: slides ? uiText('导出幻灯片 PDF', 'Export Slides PDF') : uiText('导出 PDF', 'Export PDF'),
+      buttonLabel: uiText('导出', 'Export'),
+      nameFieldLabel: uiText('文件名：', 'File name:'),
+      defaultPath: suggestSavePath(win, slides ? (base ? `${base}-slides` : 'slides') : base),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }]
+    })
+    if (result.canceled || !result.filePath) return false
+
+    const layout = await wc.executeJavaScript(
+      `window.__colamdPrintExport?.enter(${job.id}, ${slides})`,
+    ) as { width: number; height: number } | boolean | undefined
+    if (!layout) return false
+    const pdfData = typeof layout === 'object'
+      ? await wc.printToPDF({
+          margins: { top: 0, bottom: 0, left: 0, right: 0 },
+          printBackground: true,
+          preferCSSPageSize: true,
+          pageSize: layout,
+        })
+      : await printDocumentPDF(win)
+
+    // A print already underway cannot be recalled. Discard its buffer if the
+    // renderer now belongs to another document or the source changed.
+    if (!await wc.executeJavaScript(isCurrent)) return false
+    await writeFile(result.filePath, pdfData)
+    return true
+  } catch (error) {
+    if (job && !await wc.executeJavaScript(`window.__colamdPrintExport?.isCurrent(${job.id})`).catch(() => false)) return false
+    console.error('PDF export failed', error)
+    if (job) {
+      await wc.executeJavaScript(`window.__colamdPrintExport?.exit(${job.id})`).catch(() => {})
+      job = undefined
+    }
+    if (!win.isDestroyed()) {
+      await dialog.showMessageBox(win, {
+        type: 'error',
+        buttons: [uiText('好', 'OK')],
+        message: uiText('无法导出 PDF', 'Could not export the PDF'),
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return false
+  } finally {
+    if (job) await wc.executeJavaScript(`window.__colamdPrintExport?.exit(${job.id})`).catch(() => {})
+  }
+})
 
 // 导出 HTML 与图片走的是另一条路：渲染进程把当前文档的快照（内容 + 样式）交给主进程，
 // 主进程在隐藏窗口里重新排版，不碰用户眼前的这个窗口。
@@ -1409,15 +1424,15 @@ function escapeHTML(value: string): string {
   })[char] ?? char)
 }
 
-ipcMain.handle('export-html', async (event, snapshot: {
+handleExport('export-html', async (win, snapshot: {
+  sourcePath?: string | null
   content: string
-  html: string
   document: string
   styles: string
   bodyClass: string
 }) => {
-  const win = getWinFromEvent(event)
-  if (!win) return false
+  if (!snapshot || typeof snapshot.document !== 'string') return false
+  if (snapshot.sourcePath !== undefined && snapshot.sourcePath !== getState(win).filePath) return false
   const baseName = suggestFileName(win, snapshot.content) ?? 'untitled'
   const result = await dialog.showSaveDialog(win, {
     title: uiText('导出 HTML', 'Export HTML'),
@@ -1430,8 +1445,6 @@ ipcMain.handle('export-html', async (event, snapshot: {
 
   const title = escapeHTML(baseName)
   const bodyClass = escapeHTML(snapshot.bodyClass)
-  // 优先用语义化那一份：导出的是**一篇文档**，不该带上编辑器自己的行结构和类名
-  const renderedContent = snapshot.document || snapshot.html || `<pre>${escapeHTML(snapshot.content)}</pre>`
   const exportStyles = snapshot.styles || ''
   const documentHTML = `<!doctype html>
 <html lang="zh-CN">
@@ -1447,7 +1460,7 @@ ipcMain.handle('export-html', async (event, snapshot: {
   </style>
 </head>
 <body class="${bodyClass}">
-  <article class="colamd-document">${renderedContent}</article>
+  <article class="colamd-document">${snapshot.document}</article>
 </body>
 </html>
 `
@@ -1456,7 +1469,16 @@ ipcMain.handle('export-html', async (event, snapshot: {
     await writeFile(result.filePath, documentHTML, 'utf-8')
     shell.showItemInFolder(result.filePath)
     return true
-  } catch {
+  } catch (error) {
+    console.error('HTML export failed', error)
+    if (!win.isDestroyed()) {
+      await dialog.showMessageBox(win, {
+        type: 'error',
+        buttons: [uiText('好', 'OK')],
+        message: uiText('无法导出 HTML', 'Could not export the HTML'),
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
     return false
   }
 })
@@ -1991,9 +2013,7 @@ function buildMenu(): void {
           // The same pages the deck shows, one per sheet: a deck that leaves the
           // app with you.
           label: labels.exportSlidesPDF,
-          click: () => {
-            void exportSlidesPDF(getFocusedWindow() ?? BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed()) ?? null)
-          }
+          click: () => sendToFocused('menu-export-pdf', true)
         },
         {
           label: labels.exportHTML,
