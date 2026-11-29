@@ -620,7 +620,7 @@ function deleteNextLinePrefix(view: EditorView): boolean {
 /**
  * Tab / Shift+Tab：
  *   · 单行列表项：按合法父项缩进/退缩进，整棵子树同步升降级；
- *     禁止列表首项缩进成代码块，最多比上一项深 1 级。
+ *     没有可挂靠的同级前项时，Tab 在正文光标处插入制表符。
  *   · 多行选区含列表项：整批升降级选区内的列表行，不把选区删成 `\t`。
  *   · 引用内普通行：缩进落在 `> ` 之后，不把 `>` 推成代码块。
  */
@@ -710,6 +710,33 @@ function outdentParent(state: EditorState, self: ParsedListLine, item: SyntaxNod
   while (parent && parent.name !== 'ListItem') parent = parent.parent
   const parsed = parent ? parseListLine(state.doc.lineAt(parent.from).text) : null
   return parsed?.quoteDepth === self.quoteDepth ? parsed : null
+}
+
+function indentParent(
+  state: EditorState,
+  block: ListBlock | null,
+  lineNumber: number,
+  item: SyntaxNode | null,
+): { parsed: ParsedListLine; acrossBlock: boolean } | null {
+  const tight = block && findIndentParent(block, lineNumber)
+  const previous = item?.prevSibling
+  if (previous?.name === 'ListItem') {
+    const line = state.doc.lineAt(previous.from)
+    const parsed = parseListLine(line.text)
+    if (parsed) return { parsed, acrossBlock: tight?.lineNumber !== line.number }
+  }
+  if (!tight) return null
+
+  // 连续块按行首识别候选项，数字开头的段落续行也可能符合它的规则。
+  // Tab 只往语法树中真实存在、且位于同一容器的列表项下面缩进。
+  const marker = tight.lineFrom + tight.parsed.markerStart
+  const candidate = ancestorAt(syntaxTree(state), marker, 'ListItem', 1)
+  if (candidate?.from !== marker) return null
+  const container = item?.parent?.parent
+  const candidateContainer = candidate.parent?.parent
+  if (container && (container.name !== candidateContainer?.name
+    || container.from !== candidateContainer.from || container.to !== candidateContainer.to)) return null
+  return { parsed: tight.parsed, acrossBlock: false }
 }
 
 function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -1): boolean {
@@ -811,30 +838,31 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
   const subtreeEnd = Math.max(blockItem?.subtreeEndLine ?? lineNumber, parsedEnd)
 
   if (direction === 1) {
-    const previous = actualItem?.prevSibling
-    const tight = block ? findIndentParent(block, lineNumber)?.parsed : undefined
-    const loose = previous?.name === 'ListItem' ? parseListLine(state.doc.lineAt(previous.from).text) : null
-    const parent = tight ?? loose
-    if (!parent) {
-      // 没有可成为父项的同级项时，Tab 在空项正文中插入一个制表符。
-      if (!self.isEmpty || !range.empty || subtreeEnd !== lineNumber) return true
-      const at = Math.max(range.head, line.from + self.contentOffset)
+    const target = indentParent(state, block, lineNumber, actualItem)
+    if (!target) {
+      if (!range.empty) return true
+      const bodyFrom = line.from + self.contentOffset
+      const at = Math.max(range.head, bodyFrom)
+      // 非空项首字前的 Tab 会成为列表前缀的一部分，可能把正文解析成缩进代码。
+      if (!self.isEmpty && !/[^ \t]/.test(state.sliceDoc(bodyFrom, at))) return true
       view.dispatch({
         changes: { from: at, insert: '\t' },
         selection: { anchor: at + 1 },
         scrollIntoView: true,
         userEvent: 'input',
+        annotations: preserveListNumbering.of(true),
       })
       return true
     }
 
+    const parent = target.parsed
     const step = parent.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
     const targetLead = Math.max(parent.lead + parent.markerWidth, parent.lead + step)
     const delta = targetLead - self.lead
     if (delta <= 0) return true
 
     const specs = subtreeIndentEdits(state, lineNumber, subtreeEnd, self.quoteDepth, delta)
-    if (!tight && self.kind === 'ordered') specs.splice(1, 0, {
+    if (target.acrossBlock && self.kind === 'ordered') specs.splice(1, 0, {
       from: line.from + self.markerStart, to: line.from + self.markerStart + self.digits.length, insert: '1',
     })
     const changes = state.changes(specs)
@@ -912,9 +940,7 @@ function indentMultiLineSelection(
     const mark = state.doc.line(firstListLine).from + firstParsed.markerStart
     const firstItem = ancestorAt(tree, mark, 'ListItem', 1)
     indentList = firstItem?.parent ?? null
-    const previous = firstItem?.prevSibling
-    const parent = (indentBlock ? findIndentParent(indentBlock, firstListLine)?.parsed : undefined)
-      ?? (previous?.name === 'ListItem' ? parseListLine(state.doc.lineAt(previous.from).text) : null)
+    const parent = indentParent(state, indentBlock, firstListLine, firstItem)?.parsed
     if (!parent) return true
     const step = parent.kind === 'ordered' ? ORDERED_INDENT : BULLET_INDENT
     indentStep = Math.max(parent.lead + parent.markerWidth, parent.lead + step) - firstParsed.lead
