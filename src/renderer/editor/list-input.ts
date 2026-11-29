@@ -9,7 +9,7 @@
 
 import { EditorView, keymap } from '@codemirror/view'
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
-import { syntaxTree } from '@codemirror/language'
+import { getIndentUnit, indentUnit, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 import { renderedLinePrefix } from './live-preview'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
@@ -17,6 +17,7 @@ import {
   BULLET_INDENT,
   ORDERED_INDENT,
   QUOTE_PREFIX_RE,
+  QUOTE_TAB_GUARD,
   adjustLeadEdit,
   countQuotes,
   excludedBlockAt,
@@ -522,6 +523,15 @@ function deleteAtLineStart(view: EditorView): boolean {
   const quoteLen = quotePrefix.length
   const bodyFrom = line.from + quoteLen
   const body = line.text.slice(quoteLen)
+  const leadingTab = quoteLen > 0 ? /^[ \t]*\u200b\t/.exec(body)?.[0] : undefined
+  if (leadingTab && range.head === bodyFrom + leadingTab.length && body[leadingTab.length] !== '\t') {
+    view.dispatch({
+      changes: { from: range.head - 2, to: range.head },
+      selection: { anchor: range.head - 2 },
+      userEvent: 'delete',
+    })
+    return true
+  }
   const prefixEnd = renderedLinePrefix(state, line)
   if (!self && line.number > 1 && prefixEnd > line.from && range.head === prefixEnd) {
     if (state.field(strippedItemField) === range.head) {
@@ -617,6 +627,64 @@ function deleteNextLinePrefix(view: EditorView): boolean {
   return true
 }
 
+/** 代码语法树区分代码正文、真正的引用标记和列表缩进。 */
+function codeBodyAt(state: EditorState, code: SyntaxNode, line: Line): { from: number; missingPrefix: string } | null {
+  const first = state.doc.lineAt(code.from)
+  if (code.name === 'FencedCode' && first.number === line.number) return null
+  for (let child = code.childAfter(line.from); child && child.from < line.to; child = child.nextSibling) {
+    if (child.name === 'CodeMark') return null
+    if (child.name === 'CodeText') return { from: Math.max(line.from, child.from), missingPrefix: '' }
+  }
+  const prefix = continuationPrefix(state, first.from, code.from)
+  const missingPrefix = prefix.startsWith(line.text) ? prefix.slice(line.length) : ''
+  return { from: line.to, missingPrefix }
+}
+
+function editCodeIndentation(view: EditorView, start: number, end: number, direction: 1 | -1): boolean {
+  const { state } = view
+  const { tree, fmEnd } = getTreeAndFm(state)
+  const range = state.selection.main
+  const specs: { from: number; to?: number; insert: string }[] = []
+  let foundCode = false
+  for (let n = start; n <= end; n++) {
+    const line = state.doc.line(n)
+    if (line.from <= fmEnd) continue
+    const code = excludedBlockAt(tree, line.to, -1) ?? excludedBlockAt(tree, line.from, 1)
+    if (code?.name !== 'FencedCode' && code?.name !== 'CodeBlock') continue
+    foundCode = true
+    const body = codeBodyAt(state, code, line)
+    if (!body) continue
+    const { from, missingPrefix } = body
+    if (direction === 1) {
+      const pos = range.empty ? Math.max(from, range.head) : from
+      specs.push({ from: pos, insert: missingPrefix + (range.empty ? '\t' : state.facet(indentUnit)) })
+    } else {
+      const leading = /^[ \t]*/.exec(state.sliceDoc(from, line.to))![0]
+      const edit = adjustLeadEdit(leading, -getIndentUnit(state))
+      if (edit.removeChars === 0) continue
+      // 缩进到四列以内的同种围栏字符会被当成收尾标记。
+      const opener = code.name === 'FencedCode' && code.firstChild
+      if (opener && expandIndent(edit.replaceWith + leading.slice(edit.removeChars)) < 4) {
+        const fence = state.sliceDoc(opener.from, opener.to)
+        const text = state.sliceDoc(from + leading.length, line.to)
+        if (text.startsWith(fence) && /^(?:`+|~+)[ \t]*$/.test(text)) continue
+      }
+      specs.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
+    }
+  }
+  if (specs.length > 0) {
+    const changes = state.changes(specs)
+    view.dispatch({
+      changes,
+      selection: EditorSelection.range(changes.mapPos(range.anchor, 1), changes.mapPos(range.head, 1)),
+      scrollIntoView: true,
+      userEvent: direction === 1 ? 'input.indent' : 'delete.dedent',
+      annotations: preserveListNumbering.of(true),
+    })
+  }
+  return foundCode
+}
+
 /**
  * Tab / Shift+Tab：
  *   · 单行列表项：按合法父项缩进/退缩进，整棵子树同步升降级；
@@ -635,11 +703,13 @@ function handleTab(view: EditorView, direction: 1 | -1): boolean {
   const endLine = state.doc.lineAt(endPos)
 
   if (startLine.number === endLine.number) {
+    if (editCodeIndentation(view, startLine.number, endLine.number, direction)) return true
     if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
     return indentSingleLine(view, startLine.number, direction)
   }
 
   return indentMultiLineSelection(view, startLine.number, endLine.number, direction)
+    || editCodeIndentation(view, startLine.number, endLine.number, direction)
 }
 
 /**
@@ -805,11 +875,14 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
       return false
     }
     if (direction === 1) {
-      const at = Math.max(range.head, bodyFrom)
-      // 引用内普通行按 Tab 写制表符而非空格，避免 `> 1.` / `> -` 后按 Tab 误触发列表格式
+      const guard = /^[ \t]*\u200b/.exec(body)?.[0]
+      const from = Math.max(range.from, bodyFrom + (guard?.length ?? 0))
+      const to = Math.max(range.to, from)
+      const insert = !guard && !/[^ \t]/.test(state.sliceDoc(bodyFrom, from))
+        ? QUOTE_TAB_GUARD + '\t' : '\t'
       view.dispatch({
-        changes: { from: at, to: at, insert: '\t' },
-        selection: { anchor: at + 1 },
+        changes: { from, to, insert },
+        selection: { anchor: from + insert.length },
         scrollIntoView: true,
         userEvent: 'input',
       })
