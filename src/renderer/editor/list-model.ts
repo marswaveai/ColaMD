@@ -21,6 +21,9 @@ export const preserveListNumbering = Annotation.define<boolean>()
 /** 引用前缀：每层 `>` 最多吃掉后面紧跟的一个空格或制表符（与 live-preview hideMarker 对齐），其余空白归列表缩进。 */
 export const QUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)+/
 
+/** 让引用正文开头的制表符保留为正文，避免 Markdown 将它解释成代码缩进。 */
+export const QUOTE_TAB_GUARD = '\u200b'
+
 /**
  * 剥掉引用前缀后的列表行：缩进 + 标记 + 普通空格 + 可选的任务框。
  * 有序序号按 CommonMark 规范最多 9 位，且标记后必须至少跟一个普通空格才成型
@@ -109,17 +112,18 @@ export interface ListBlock {
 export function adjustLeadEdit(
   leadRaw: string,
   deltaCols: number,
+  tabSize = 4,
 ): { removeChars: number; replaceWith: string } {
   if (deltaCols === 0) return { removeChars: 0, replaceWith: '' }
   if (deltaCols > 0) {
     if (!leadRaw.includes('\t')) {
       return { removeChars: 0, replaceWith: ' '.repeat(deltaCols) }
     }
-    const targetCols = expandIndent(leadRaw) + deltaCols
+    const targetCols = expandIndent(leadRaw, 0, tabSize) + deltaCols
     return { removeChars: leadRaw.length, replaceWith: ' '.repeat(targetCols) }
   }
   if (leadRaw.length === 0) return { removeChars: 0, replaceWith: '' }
-  const totalCols = expandIndent(leadRaw)
+  const totalCols = expandIndent(leadRaw, 0, tabSize)
   const targetCols = Math.max(0, totalCols + deltaCols)
   if (targetCols === 0) {
     return { removeChars: leadRaw.length, replaceWith: '' }
@@ -127,8 +131,8 @@ export function adjustLeadEdit(
   if (!leadRaw.includes('\t')) {
     return { removeChars: Math.min(leadRaw.length, -deltaCols), replaceWith: '' }
   }
-  if (/^\t+$/.test(leadRaw) && targetCols % 4 === 0) {
-    const keepTabs = targetCols / 4
+  if (/^\t+$/.test(leadRaw) && targetCols % tabSize === 0) {
+    const keepTabs = targetCols / tabSize
     return { removeChars: leadRaw.length - keepTabs, replaceWith: '' }
   }
   return { removeChars: leadRaw.length, replaceWith: ' '.repeat(targetCols) }
@@ -142,10 +146,10 @@ export function countQuotes(prefix: string): number {
   return count
 }
 
-export function expandIndent(raw: string, startCol = 0): number {
+export function expandIndent(raw: string, startCol = 0, tabSize = 4): number {
   let cols = startCol
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === '\t') cols += 4 - (cols % 4)
+    if (raw[i] === '\t') cols += tabSize - (cols % tabSize)
     else cols += 1
   }
   return cols - startCol

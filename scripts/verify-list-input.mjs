@@ -83,6 +83,7 @@ const KEYS = {
   Backspace: { key: 'Backspace', code: 'Backspace', vkc: 8 },
   Delete: { key: 'Delete', code: 'Delete', vkc: 46 },
   Tab: { key: 'Tab', code: 'Tab', vkc: 9 },
+  Escape: { key: 'Escape', code: 'Escape', vkc: 27 },
   Home: { key: 'Home', code: 'Home', vkc: 36 },
   ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vkc: 37 },
   ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vkc: 38 },
@@ -202,6 +203,42 @@ const scenarios = [
     expect: '>     甲\n>     乙', expectHead: (d) => at(d, '乙') },
   { name: '引用内缩进代码把大于号保留为代码正文', doc: '>     甲\n>     > 乙', cursor: (d) => [at(d, '乙')], keys: ['Enter'],
     expect: '>     甲\n>     > \n>     乙', expectHead: (d) => at(d, '乙') },
+  { name: '单层引用首字前连续 Tab 保留引用正文',
+    doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '> \u200b\t\t\t引用', expectHead: (d) => at(d, '引用') },
+  { name: '双层引用首字前连续 Tab 只插入一个前导保护字符',
+    doc: '> > 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '> > \u200b\t\t\t引用', expectHead: (d) => at(d, '引用') },
+  { name: '引用内反向选区 Tab 在原位置替换选中文字',
+    doc: '> 甲乙丙', cursor: (d) => [at(d, '丙'), at(d, '乙')], keys: ['Tab'],
+    expect: '> 甲\t丙', expectHead: (d) => at(d, '丙') },
+  { name: '引用首字前退格同时移除最后一个 Tab 和前导保护字符',
+    doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
+    expect: '> 引用', expectHead: (d) => at(d, '引用') },
+  { name: '引用内围栏代码 Tab 插在光标处',
+    doc: '> ```md\n> 甲乙\n> ```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '> ```md\n> 甲\t乙\n> ```', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码 Tab 保留引用与缩进代码前缀',
+    doc: '>     甲乙', cursor: (d) => [at(d, '乙')], keys: ['Tab', 'Tab'],
+    expect: '>     甲\t\t乙', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码 Shift+Tab 只移除额外的代码缩进',
+    doc: '>     甲\n>       乙', cursor: (d) => [d.length], keys: [['Tab', 8], ['Tab', 8]],
+    expect: '>     甲\n>     乙', expectHead: (d) => d.length },
+  { name: '列表内围栏代码 Shift+Tab 不删维持列表归属的空格',
+    doc: '- 项目\n\n  ```md\n  甲\n    乙\n  ```', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8], ['Tab', 8]],
+    expect: '- 项目\n\n  ```md\n  甲\n  乙\n  ```', expectHead: (d) => at(d, '乙') + 1 },
+  { name: '列表内围栏空代码行 Tab 补齐容器前缀后写制表符',
+    doc: '- 项目\n\n  ```md\n\n  ```', cursor: (d) => [at(d, 'md\n') + 3], keys: ['Tab'],
+    expect: '- 项目\n\n  ```md\n  \t\n  ```', expectHead: (d) => at(d, '\t') + 1 },
+  { name: '多选引用代码 Tab 只缩进代码内容',
+    doc: '> ```md\n> 甲\n> 乙\n> ```', cursor: (d) => [at(d, '乙') + 1, at(d, '甲')], keys: ['Tab'],
+    expect: '> ```md\n>   甲\n>   乙\n> ```', expectHead: (d) => at(d, '甲') },
+  { name: '围栏标记行按 Tab 不改变结构',
+    doc: '> ```md\n> 甲\n> ```', cursor: (d) => [d.length], keys: ['Tab', ['Tab', 8]],
+    expect: '> ```md\n> 甲\n> ```', expectHead: (d) => d.length },
+  { name: '代码退缩进不让字面的反引号提前结束围栏',
+    doc: '> ```md\n>     ```\n> 甲\n> ```', cursor: (d) => [at(d, '\n> 甲')], keys: [['Tab', 8]],
+    expect: '> ```md\n>     ```\n> 甲\n> ```', expectHead: (d) => at(d, '\n> 甲') },
   { name: '引用列表围栏回车保留容器与当前代码行缩进', doc: '> - ```\n>     甲乙\n>   ```',
     cursor: (d) => [at(d, '乙')], keys: ['Enter'], expect: '> - ```\n>     甲\n>     乙\n>   ```', expectHead: (d) => at(d, '乙') },
   { name: '列表围栏首行回车沿用列表缩进', doc: '- ```\n  甲\n  ```', cursor: (d) => [at(d, '\n')], keys: ['Enter'],
@@ -1064,6 +1101,65 @@ async function main() {
     for (const [name, xs] of Object.entries(align)) {
       check(`列表首行正文、折行、续行对齐：${name}`, xs.every(x => x !== null && Math.abs(x - xs[0]) <= 1), JSON.stringify(xs))
     }
+
+    const guardedQuote = '> > 引用'
+    await setDoc(guardedQuote)
+    await setCursor(at(guardedQuote, '引用'))
+    const beforeQuoteTab = await caretCoords()
+    await press(renderer, 'Tab')
+    const afterQuoteTab = await caretCoords()
+    const quoteState = await evaluate(renderer, `(() => {
+      const line = document.querySelector('#editor .cm-line')
+      return [line?.className, line?.dataset.quotePath, line?.textContent]
+    })()`)
+    check('引用首字前 Tab 的保护字符不可见，光标右移且保留两层引用',
+      !!beforeQuoteTab && !!afterQuoteTab && afterQuoteTab.left > beforeQuoteTab.left &&
+      afterQuoteTab.top === beforeQuoteTab.top && !quoteState[0].includes('cm-md-codeblock') &&
+      JSON.parse(quoteState[1] ?? '[]').length === 2 && !quoteState[2].includes('\u200b'),
+      JSON.stringify({ beforeQuoteTab, afterQuoteTab, quoteState }))
+
+    const sourceDoc = 'first\nsecond\nthird'
+    await setDoc(sourceDoc)
+    await setCursor(at(sourceDoc, 'second') + 3)
+    await evaluate(renderer, "document.getElementById('source-toggle-btn').click()")
+    const source = "document.getElementById('source-editor')"
+    const sourceState = () => evaluate(renderer, `(() => {
+      const s = ${source}
+      return { value: s.value, start: s.selectionStart, end: s.selectionEnd,
+        direction: s.selectionDirection, focused: document.activeElement === s }
+    })()`)
+    await press(renderer, 'Tab')
+    const inserted = await sourceState()
+    check('源码单光标 Tab 写入真实制表符并保留焦点',
+      inserted.value === 'first\nsec\tond\nthird' && inserted.start === 10 && inserted.end === 10 && inserted.focused,
+      JSON.stringify(inserted))
+    // 离屏的 CDP 按键不会调用系统编辑菜单。直接读取浏览器原生撤销栈。
+    const didUndo = await evaluate(renderer, "document.execCommand('undo')")
+    const undone = await sourceState()
+    check('源码 Tab 进入文本框原生撤销栈', didUndo && undone.value === sourceDoc, JSON.stringify(undone))
+
+    await evaluate(renderer, `${source}.setSelectionRange(0, ${at(sourceDoc, 'third')}, 'backward')`)
+    await press(renderer, 'Tab')
+    const indented = await sourceState()
+    check('源码多选 Tab 缩进所选行并保留反向选区',
+      indented.value === '  first\n  second\nthird' && indented.start === 2 &&
+      indented.end === at(indented.value, 'third') && indented.direction === 'backward' && indented.focused,
+      JSON.stringify(indented))
+    await press(renderer, 'Tab', 8)
+    const outdented = await sourceState()
+    check('源码 Shift+Tab 整批退缩进并保留反向选区',
+      outdented.value === sourceDoc && outdented.start === 0 && outdented.end === at(sourceDoc, 'third') &&
+      outdented.direction === 'backward', JSON.stringify(outdented))
+    await evaluate(renderer, `${source}.setSelectionRange(0, 0)`)
+    await press(renderer, 'Tab')
+    await press(renderer, 'Tab', 8)
+    const leadingTab = await sourceState()
+    check('源码行首单个 Tab 可用一次 Shift+Tab 完整退回',
+      leadingTab.value === sourceDoc && leadingTab.start === 0 && leadingTab.end === 0 && leadingTab.focused,
+      JSON.stringify(leadingTab))
+    await press(renderer, 'Escape')
+    await press(renderer, 'Tab')
+    check('源码编辑区仍可用 Escape 后 Tab 转移焦点', !(await sourceState()).focused, JSON.stringify(await sourceState()))
 
     reportChecks()
   } finally {

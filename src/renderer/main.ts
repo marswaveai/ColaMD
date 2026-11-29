@@ -2,6 +2,7 @@ import { createEditor, finishEditorComposition, focusEditor, getMarkdown, getEdi
 import { markdownForWord } from './editor/mermaid-export'
 import { withDiagramZoomPaused } from './editor/mermaid-bridge'
 import { jumpToSourceLine, sourceLineTops, sourcePositionTop } from './editor/source-line'
+import { bindSourceTab } from './editor/source-input'
 import { EditorView } from '@codemirror/view'
 import { documentHTMLFrom } from './editor/clean-html'
 import { isPresenting, startSlideshow, stopSlideshow } from './slideshow'
@@ -2065,6 +2066,7 @@ async function init(): Promise<void> {
 
   sourceToggleBtnEl().addEventListener('click', toggleSourceMode)
   api.onToggleSourceMode(() => toggleSourceMode())
+  bindSourceTab(sourceEl())
   // Source-mode edits update the word count and mark the doc dirty in real time
   sourceEl().addEventListener('input', () => {
     setDirty()

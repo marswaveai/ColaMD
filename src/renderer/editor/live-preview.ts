@@ -1496,7 +1496,10 @@ function collectBlocks(
           const previous = quoteEnds.get(line.number) ?? line.from
           if (previous > node.from) break
           const from = /^[ \t]*$/.test(state.sliceDoc(previous, node.from)) ? previous : node.from
-          const to = /^[ \t]/.test(rest) ? node.to + 1 : node.to
+          const guard = /^[ \t]*\u200b/.exec(rest)?.[0]
+          const guardEnd = node.to + (guard?.length ?? 0)
+          const to = guard && syntaxTree(state).resolveInner(guardEnd - 1, 1).name === 'Paragraph'
+            ? guardEnd : /^[ \t]/.test(rest) ? node.to + 1 : node.to
           quoteEnds.set(line.number, to)
           ranges.push({ from, to, deco: hideLinePrefix })
         }
