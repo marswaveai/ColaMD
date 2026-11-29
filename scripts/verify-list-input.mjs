@@ -218,7 +218,7 @@ const scenarios = [
   // 两项之间只隔一行空行会被段落排版收成分隔，退出时补成三行、光标在中间那行（看得见的空段）。
   { name: '中间空项回车退出形成空段后下方归 1.', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Enter'], expect: '1. 甲\n\n\n\n1. 丙', expectHead: () => 6 },
   { name: '紧贴上一项敲 1. 空格顺延成下一号', doc: '1. 甲\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. ', expectHead: (d) => d.length },
-  // 有序列表高级结构：进位护缩进、带子列表行尾回车、子树联动、首项禁 Tab、多行选区 Tab、软换行
+  // 有序列表高级结构：进位护缩进、带子列表行尾回车、子树联动、首项正文 Tab、多行选区 Tab、软换行
   { name: '9. 涨成 10. 时旧 3 空格子项自动补缩进不脱钩', doc: '8. 甲\n9. 乙\n   1. 子', cursor: (d) => [at(d, '甲') + 1], keys: ['Enter'], expect: '8. 甲\n9. \n10. 乙\n    1. 子' },
   { name: '带子列表的父项行尾回车插入为第一条子项', doc: '1. 甲\n    1. 子1\n2. 乙', cursor: (d) => [at(d, '甲') + 1], keys: ['Enter'], expect: '1. 甲\n    1. \n    2. 子1\n2. 乙', expectHead: (d) => at(d, '    1. ') + 7 },
   { name: '有序项正文首字前回车在上方插空项原项顺延', doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲')], keys: ['Enter'], expect: '1. \n2. 甲\n3. 乙', expectHead: (d) => at(d, '甲') },
@@ -231,7 +231,13 @@ const scenarios = [
   { name: '嵌套空子项回车先退一级成上层同级项', doc: '1. 甲\n    1. 乙\n    2. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. 甲\n    1. 乙\n2. ', expectHead: (d) => d.length },
   { name: '带子列表父项 Tab 缩进时整棵子树联动', doc: '1. 甲\n2. 乙\n    1. 子1', cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n        1. 子1', expectHead: (d) => at(d, '乙') },
   { name: '带子列表父项 Shift+Tab 退级时整棵子树联动', doc: '1. 甲\n    1. 乙\n        1. 子1', cursor: (d) => [at(d, '乙')], keys: [['Tab', 8]], expect: '1. 甲\n2. 乙\n    1. 子1', expectHead: (d) => at(d, '乙') },
-  { name: '有序列表第一项按 Tab 不缩进成代码块', doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲')], keys: ['Tab'], expect: '1. 甲\n2. 乙', expectHead: (d) => at(d, '甲') },
+  { name: '有序列表第一项行尾 Tab 写入正文并保留下方编号',
+    doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲') + 1], keys: ['Tab'], expect: '1. 甲\t\n2. 乙', expectHead: (d) => at(d, '\t') + 1 },
+  { name: '有序列表第一项正文中间 Tab 插在光标处',
+    doc: '1. 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '1. 甲\t乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '首个子项首字前连续 Tab 不把正文变成代码块',
+    doc: '- 父项\n\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '- 父项\n\n  - 子项\n    > 引用', expectHead: (d) => at(d, '子项') },
   { name: '只有一个空子项时 Tab 在正文插入制表符', doc: '1. 测试\n   1. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 测试\n   1. \t', expectHead: (d) => d.length },
   { name: '缩进已经是四个空格的空子项也能插入制表符', doc: '1. 测试\n    1. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 测试\n    1. \t', expectHead: (d) => d.length },
   { name: '有同级前驱的空子项仍然用 Tab 缩进整项', doc: '1. 甲\n    1. 乙\n    2. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n        1. ', expectHead: (d) => d.length },
@@ -239,6 +245,16 @@ const scenarios = [
   { name: '有序列表隔空行仍能缩进到前一项', doc: '1. 甲\n\n2. 乙', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 甲\n\n    1. 乙', expectHead: (d) => d.length },
   { name: '隔空行的孙项反向 Tab 只退一级并续号', doc: '1. 甲\n   1. 乙\n\n       1. 丙', cursor: (d) => [d.length], keys: [['Tab', 8]], expect: '1. 甲\n   1. 乙\n\n   2. 丙', expectHead: (d) => d.length },
   { name: '无序列表隔空行仍能缩进到前一项', doc: '- 甲\n\n- 乙', cursor: (d) => [d.length], keys: ['Tab'], expect: '- 甲\n\n  - 乙', expectHead: (d) => d.length },
+  { name: '无序子项行尾连续 Tab 不把父项的数字续行当成上级',
+    doc: '- 父项\n  3. 普通数字\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项') + 2], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '- 父项\n  3. 普通数字\n  - 子项\t\t\t\n    > 引用', expectHead: (d) => at(d, '子项') + 5 },
+  { name: '多选有序子项 Tab 不把父项的数字续行当成上级',
+    doc: '- 父项\n  3. 普通数字\n  1. 子甲\n  2. 子乙\n     > 引用',
+    cursor: (d) => [at(d, '子甲'), at(d, '子乙') + 2], keys: ['Tab'],
+    expect: '- 父项\n  3. 普通数字\n  1. 子甲\n  2. 子乙\n     > 引用', expectHead: (d) => at(d, '子乙') + 2 },
+  { name: '同级前项带数字续行时 Tab 仍随子项移动内层引用',
+    doc: '- 父项\n  - 兄项\n    3. 普通数字\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项') + 2], keys: ['Tab'],
+    expect: '- 父项\n  - 兄项\n    3. 普通数字\n    - 子项\n      > 引用', expectHead: (d) => at(d, '子项') + 2 },
   { name: '无序空子项的 Tab 保持外层引用', doc: '> > - 甲\n> >   - ', cursor: (d) => [d.length], keys: ['Tab', 'Tab', 'Tab'], expect: '> > - 甲\n> >   - \t\t\t', expectHead: (d) => d.length },
   { name: '多行选区按 Tab 批量缩进且不删选区变制表符', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙'), d.length], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n    2. 丙' },
   { name: '多选 Tab 保留选区内的独立段落和列表', doc: '1. 甲\n2. 乙\n\n正文\n\n- 丙',
@@ -448,6 +464,31 @@ async function main() {
         classes?.includes('cm-md-li-1') && !classes.includes('codeblock'),
         JSON.stringify({ doc, head, beforeTab, afterTab, classes }))
       beforeTab = afterTab
+    }
+
+    for (const [kind, sample] of [
+      ['无序', '- 父项\n\n  - 子项\n    > 引用'],
+      ['有序', '1. 父项\n\n   1. 子项\n      > 引用'],
+    ]) {
+      for (const word of ['父项', '子项']) {
+        const end = at(sample, word) + word.length
+        await setDoc(sample)
+        await setCursor(end)
+        const classes = await lineClassesOf()
+        let previousCaret = await caretCoords()
+        for (let count = 1; count <= 3; count++) {
+          await press(renderer, 'Tab')
+          const caret = await caretCoords()
+          const doc = await docOf()
+          const head = await headOf()
+          check(`${kind}${word}行尾第 ${count} 次 Tab 写入正文，保留列表和引用层级`,
+            doc === sample.slice(0, end) + '\t'.repeat(count) + sample.slice(end) && head === end + count &&
+            !!caret && !!previousCaret && caret.left > previousCaret.left && caret.top === previousCaret.top &&
+            JSON.stringify(await lineClassesOf()) === JSON.stringify(classes),
+            JSON.stringify({ doc, head, caret, previousCaret }))
+          previousCaret = caret
+        }
+      }
     }
 
     const themeClass = await evaluate(renderer, 'document.body.className')
