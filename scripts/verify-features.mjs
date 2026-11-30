@@ -1207,6 +1207,9 @@ async function checkListTableExport(renderer) {
       ['缩进代码保持字面内容和换行', '    7. 甲\n    9. 乙', '<pre><code>7. 甲\n9. 乙</code></pre>', null],
       ['没有闭合围栏时保留最后一行', '`\x60\x60\n甲\n乙', '<pre><code>甲\n乙</code></pre>', null],
       ['转义引用符号只输出正文字符', '> > \\> 甲', '<blockquote><blockquote><p>&gt; 甲</p></blockquote></blockquote>', null],
+      ['列表里的代码只保留代码自己的缩进', '- 甲\n\n  ```\n  \tT1\n    T2\n  ```', '<ul><li><p>甲</p><pre><code>\tT1\n  T2</code></pre></li></ul>', null],
+      ['引用里的代码保留制表符', '> 甲\n>\n> ```\n> \tT\n> ```', '<blockquote><p>甲</p><pre><code>\tT</code></pre></blockquote>', null],
+      ['正文制表符保留留白，零宽保护字符不导出', '\u200b\t首\n\n中\t间', '<p><span style="white-space: pre">\t</span>首</p><p>中<span style="white-space: pre">\t</span>间</p>', null],
     ]) {
       const got = await evaluate(renderer, `(() => {
         const v = __listExportView, source = ${JSON.stringify(source)}

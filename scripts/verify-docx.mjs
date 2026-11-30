@@ -198,6 +198,20 @@ check('没有图表的代码围栏和后续正文保留',
   diagramParagraphs.at(-2)?.includes('FAILED_DIAGRAM') && diagramParagraphs.at(-1)?.includes('文末'))
 
 
+// 正文里的制表符是 Word 的制表位；代码里的制表符按 2 列展开，和两个空格对齐。
+const tabPath = join(WORK, 'tabs.docx')
+writeFileSync(tabPath, await markdownToDocx({
+  content: '​\t行首制表\n\n正文\t中间\n\n- 项\t内\n\n```\n\tT1\n  T2\na\tT3\n```\n', sourcePath: null,
+}))
+const tabXml = execFileSync('unzip', ['-p', tabPath, 'word/document.xml']).toString('utf8')
+const tabParagraphs = paragraphs(tabXml)
+const paragraphOf = text => tabParagraphs.find(p => p.includes(text)) ?? ''
+check('正文行首制表符是制表位，零宽保护字符不进文档',
+  /<w:tab\/>(?:(?!<\/w:r>).)*行首制表/s.test(paragraphOf('行首制表')) && !tabXml.includes('​'), paragraphOf('行首制表'))
+check('正文和列表里的制表符是制表位', /正文<\/w:t><w:tab\/><w:t[^>]*>中间/.test(paragraphOf('中间')) &&
+  /项<\/w:t><w:tab\/><w:t[^>]*>内/.test(paragraphOf('内')), paragraphOf('中间') + paragraphOf('内'))
+check('代码里的制表符按 2 列展开成空格', !/\t/.test(paragraphOf('T1')) &&
+  ['>  T1<', '>  T2<', '>a T3<'].every(text => paragraphOf('T1').includes(text)), paragraphOf('T1'))
 
 // 6. 表头：首行标为 Word 标题行（跨页重复）并加粗，数据行不加粗
 const tablePath = join(WORK, 'table.docx')

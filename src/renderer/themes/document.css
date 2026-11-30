@@ -18,6 +18,8 @@
   font-size: 16px;
   line-height: 1.75;
   word-wrap: break-word;
+  /* 制表符宽度与编辑器一致：正文 4 列，代码 2 列。 */
+  tab-size: 4;
 }
 
 .colamd-document h1,
@@ -80,6 +82,7 @@
   background: var(--code-block-bg);
   color: var(--code-block-text, var(--text-color));
   overflow-x: auto;
+  tab-size: 2;
 }
 
 .colamd-document pre code {

@@ -44,6 +44,14 @@ function escapeText(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+/**
+ * 正文里的制表符：HTML 默认把它和空格一样折叠，编辑器里却是一段留白。
+ * 只给制表符本身保留空白，别处的空格照常折叠；行内样式在别的应用里粘贴也有效。
+ */
+function proseText(value: string): string {
+  return escapeText(value).replace(/\t+/g, tabs => `<span style="white-space: pre">${tabs}</span>`)
+}
+
 function escapeAttribute(value: string): string {
   return escapeText(value).replace(/"/g, '&quot;')
 }
@@ -111,7 +119,7 @@ function withInlineStyle(node: HTMLElement, html: string): string {
 }
 
 function inlineHTML(node: Node, inheritedColor = ''): string {
-  if (node.nodeType === Node.TEXT_NODE) return escapeText(node.textContent ?? '')
+  if (node.nodeType === Node.TEXT_NODE) return proseText(node.textContent ?? '')
   if (!(node instanceof HTMLElement)) return ''
 
   const classes = node.classList
