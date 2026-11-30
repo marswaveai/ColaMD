@@ -13,6 +13,7 @@ import {
   Table,
   TableCell,
   TableRow,
+  Tab,
   TextRun,
   WidthType,
   sectionMarginDefaults,
@@ -42,6 +43,7 @@ const CODE_FONT = process.platform === 'darwin'
     : { ascii: 'DejaVu Sans Mono', hAnsi: 'DejaVu Sans Mono', cs: 'DejaVu Sans Mono', eastAsia: 'Noto Sans CJK SC' }
 
 const CODE_SIZE = 18
+const CODE_TAB_SIZE = 2
 const TEXT_WIDTH = sectionPageSizeDefaults.WIDTH - sectionMarginDefaults.LEFT - sectionMarginDefaults.RIGHT
 // Shrinking the content column to make every level distinct eventually clips text.
 const MAX_BLOCK_INDENT = Math.floor(TEXT_WIDTH / 2)
@@ -58,9 +60,35 @@ function codeRuns(value: string): ParagraphChild[] {
   const runs: ParagraphChild[] = []
   lines.forEach((line, index) => {
     if (index > 0) runs.push(new TextRun({ break: 1, font: CODE_FONT, size: CODE_SIZE }))
-    if (line !== '') runs.push(new TextRun({ text: line, font: CODE_FONT, size: CODE_SIZE, noProof: true }))
+    if (line !== '') runs.push(new TextRun({ text: expandCodeTabs(line), font: CODE_FONT, size: CODE_SIZE, noProof: true }))
   })
   return runs.length > 0 ? runs : [new TextRun({ text: '', font: CODE_FONT, size: CODE_SIZE })]
+}
+
+/**
+ * 代码的制表符按 2 列展开成空格，与编辑器里的宽度一致。
+ * Word 的制表位按页面固定间距，等宽字体下会和用空格缩进的行对不齐。
+ */
+function expandCodeTabs(line: string): string {
+  let column = 0
+  return line.replace(/\t|[^\t]+/g, part => {
+    if (part !== '\t') {
+      column += part.length
+      return part
+    }
+    const width = CODE_TAB_SIZE - (column % CODE_TAB_SIZE)
+    column += width
+    return ' '.repeat(width)
+  })
+}
+
+/**
+ * 正文里的制表符写成 Word 的制表位：`<w:t>` 里的制表符字符 Word 只当普通空白。
+ * 行首制表符前那个零宽保护字符只为了不让 Markdown 把这一行当成缩进代码块，不进文档。
+ */
+function textChildren(value: string): (string | Tab)[] {
+  return value.replace(/\u200b(?=\t)/g, '').split('\t').flatMap((part, index) => index === 0 ? [part] : [new Tab(), part])
+    .filter(part => part !== '')
 }
 
 function headingForDepth(depth: number): (typeof HeadingLevel)[keyof typeof HeadingLevel] {
@@ -86,7 +114,7 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
   const runs: ParagraphChild[] = []
   for (const node of nodes) {
     if (node.type === 'text') {
-      runs.push(new TextRun({ text: node.value ?? '', ...style }))
+      runs.push(new TextRun({ children: textChildren(node.value ?? ''), ...style }))
     } else if (node.type === 'break' || (node.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? ''))) {
       runs.push(new TextRun({ break: 1, ...style }))
     } else if (node.type === 'inlineCode') {
