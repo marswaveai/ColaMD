@@ -6,6 +6,7 @@ import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
 import { isDeeperEmptyQuote, parseListLine } from './list-model'
+import { quoteLineAttributes } from './live-preview'
 
 interface Block {
   from: number
@@ -56,16 +57,30 @@ const separatorWidget = new Separator()
 
 // 复杂块有自己的内边距和 widget，不能用通用行 padding 覆盖。
 class BlockSpace extends WidgetType {
-  constructor(readonly heading: number, readonly quoted = false) { super() }
-  eq(other: BlockSpace): boolean { return other.heading === this.heading && other.quoted === this.quoted }
+  constructor(readonly heading: number, readonly quote: { className: string; style: string } | null = null) { super() }
+  eq(other: BlockSpace): boolean {
+    return other.heading === this.heading && other.quote?.className === this.quote?.className && other.quote?.style === this.quote?.style
+  }
   toDOM(): HTMLElement {
     const space = document.createElement('div')
-    // 引用里的留白带着引用竖线和底色，否则竖线在块之间断开。
+    // 引用里的留白带着和引用行相同的竖线、底色和嵌套几何，否则竖线在块之间断开或错位。
     space.className = 'cm-md-block-space' + (this.heading ? ` cm-md-after-heading${this.heading}` : '')
-      + (this.quoted ? ' cm-md-blockquote' : '')
+      + (this.quote ? ` ${this.quote.className}` : '')
+    if (this.quote) space.setAttribute('style', this.quote.style)
     space.setAttribute('aria-hidden', 'true')
     return space
   }
+}
+
+/** 块所在的最内层引用的行样式；不在引用里时为 null。 */
+function spaceQuote(state: EditorState, block: SyntaxNode): { className: string; style: string } | null {
+  for (let parent = block.parent; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote') {
+      const { className, style } = quoteLineAttributes(state, parent)
+      return { className, style }
+    }
+  }
+  return null
 }
 
 /** 内部可以再分块的容器，以及它们里面不算块的标记节点。 */
@@ -257,7 +272,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
       if (SPACED_BLOCKS.has(child.name)) {
         decorations.push({
           from: block.from, to: block.from,
-          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
+          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote ? spaceQuote(state, child) : null), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
         })
       } else {
         const classes = ['cm-md-flow-paragraph', !emptyParagraph && last.heading ? `cm-md-after-heading${last.heading}` : ''].filter(Boolean).join(' ')

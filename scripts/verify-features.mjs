@@ -357,8 +357,8 @@ const MEASURE = `(() => {
         // #154：代码块的底色必须画在选区层下面。底色若压在上面，代码块里选中
         // 看不到高亮，只有代码块两侧多出一条色带。
         lineBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0]).backgroundColor : null,
-        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').backgroundColor : null,
-        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').zIndex : null,
+        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').backgroundColor : null,
+        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').zIndex : null,
         selLayerZ: document.querySelector('.cm-selectionLayer')
           ? getComputedStyle(document.querySelector('.cm-selectionLayer')).zIndex
           : null
@@ -1073,7 +1073,7 @@ async function checkQuotedCodeBlock(renderer) {
       const lum = (value) => { const [r, g, b] = rgb(value).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
       const text = getComputedStyle(line).color
       const lineBg = getComputedStyle(line).backgroundColor
-      const codeBg = getComputedStyle(line, '::before').backgroundColor
+      const codeBg = getComputedStyle(line, '::after').backgroundColor
       const [hi, lo] = [lum(text), lum(codeBg)].sort((a, b) => b - a)
       return JSON.stringify({ text, codeBg, lineBg, quote: line.classList.contains('cm-md-blockquote'), contrast: Math.round((hi + 0.05) / (lo + 0.05) * 10) / 10 })
     })()`))

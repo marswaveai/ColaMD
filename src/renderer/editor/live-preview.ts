@@ -148,6 +148,7 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
   const attributes = { 'data-list-path': JSON.stringify(path), style: `--li-indent: ${listIndent(state, node, mark)}em; --li-mark: ${mark}em` }
   // 待办项的正文在 Task 节点里，和普通段落一样认。
   const paragraphs = [...node.getChildren('Paragraph'), ...node.getChildren('Task')]
+  const fences = node.getChildren('FencedCode')
   const hasQuote = node.getChild('Blockquote') !== null
 
   // 子列表之前的行一定是这一项自己的（包括项里的空行），不用问语法树。
@@ -227,6 +228,13 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
       const from = line.from + quotePrefix.length
       ranges.push({ from, to: from + lead.length, deco: hideLinePrefix })
     }
+    // 列表项里的围栏代码：代码块已经从列表正文列画起，藏掉属于列表的那几列缩进，
+    // 代码自己多出来的缩进照常显示（复制、导出读的也是显示出来的代码）。
+    if (n > first && !isBlank && parsed && !innerQuote && fences.some(code => code.from <= line.to && code.to >= line.from)) {
+      const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
+      const length = leadingColumnsLength(line.text.slice(quoteLen), parsed.lead + parsed.markerWidth)
+      if (length > 0) ranges.push({ from: line.from + quoteLen, to: line.from + quoteLen + length, deco: hideLinePrefix })
+    }
     // 列表项内的普通缩进续行：CSS 的 cm-md-li-* 已经给了对应层级的左缩进，
     // 藏掉行首源码里的对齐空格/制表符，避免屏幕上叠出双倍缩进。
     if (n > first && !isBlank && paragraph) {
@@ -239,6 +247,14 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
       }
     }
   }
+}
+
+/** 行首空白里不超过 `columns` 列的那一段有几个字符。跨过边界的制表符不算进去。 */
+function leadingColumnsLength(text: string, columns: number): number {
+  let length = 0
+  while (length < text.length && (text[length] === ' ' || text[length] === '\t')
+    && expandIndent(text.slice(0, length + 1)) <= columns) length++
+  return length
 }
 
 /** 把区间藏起来（只是看不见，文本还在）。 */
@@ -1294,6 +1310,34 @@ function collectImages(state: EditorState, ranges: DecorationRange[], front: Ran
 
 // ─── 引用块与分隔线 ──────────────────────────────────────────────────────────
 
+/**
+ * 引用行的类和几何变量：嵌套层数决定竖线条数，所在列表决定竖线从哪一列画起。
+ * 引用里块与块之间的留白也用这一份，竖线才不会在留白处断开或画错位置。
+ */
+export function quoteLineAttributes(state: EditorState, quote: SyntaxNode): { depth: number; className: string; style: string; path: number[] } {
+  const path: number[] = []
+  let owner: SyntaxNode | null = null
+  let inside = 0
+  for (let parent: SyntaxNode | null = quote; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote') path.unshift(parent.from)
+    if (parent.name === 'ListItem' && !owner) {
+      owner = parent
+      inside = path.length
+    }
+  }
+  const outside = path.length - inside
+  const style = `--quote-extra: ${(path.length - 1) * 20}px`
+  const inList = owner
+    ? `; --quote-list-indent: ${listIndent(state, owner, listMarkWidth(state, owner))}em; --outside-quote-extra: ${Math.max(0, outside - 1) * 20}px; --inside-quote-offset: ${outside * 20}px; --inside-quote-extra: ${(inside - 1) * 20}px`
+    : ''
+  return {
+    depth: path.length,
+    className: 'cm-md-blockquote' + (owner ? ' cm-md-quote-in-list' + (outside ? '' : ' cm-md-quote-only-in-list') : ''),
+    style: style + inList,
+    path,
+  }
+}
+
 function collectBlocks(
   state: EditorState,
   ranges: DecorationRange[],
@@ -1308,24 +1352,10 @@ function collectBlocks(
     switch (node.name) {
       case 'Blockquote': {
         // 语法节点的范围已包含本块的空引用行。相邻引用即使标记数量相同，也有独立归属。
-        const path: number[] = []
-        let owner: SyntaxNode | null = null
-        let inside = 0
-        for (let parent: SyntaxNode | null = node.node; parent; parent = parent.parent) {
-          if (parent.name === 'Blockquote') path.unshift(parent.from)
-          if (parent.name === 'ListItem' && !owner) {
-            owner = parent
-            inside = path.length
-          }
-        }
-        const outside = path.length - inside
-        const style = `--quote-extra: ${(path.length - 1) * 20}px`
-        const inList = owner
-          ? `; --quote-list-indent: ${listIndent(state, owner, listMarkWidth(state, owner))}em; --outside-quote-extra: ${Math.max(0, outside - 1) * 20}px; --inside-quote-offset: ${outside * 20}px; --inside-quote-extra: ${(inside - 1) * 20}px`
-          : ''
-        const entry = { depth: path.length, deco: Decoration.line({
-          class: 'cm-md-blockquote' + (owner ? ' cm-md-quote-in-list' + (outside ? '' : ' cm-md-quote-only-in-list') : ''),
-          attributes: { 'data-quote-path': JSON.stringify(path), style: style + inList },
+        const { depth, className, style, path } = quoteLineAttributes(state, node.node)
+        const entry = { depth, deco: Decoration.line({
+          class: className,
+          attributes: { 'data-quote-path': JSON.stringify(path), style },
         }) }
         const end = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
         for (let n = state.doc.lineAt(node.from).number; n <= end; n++) {

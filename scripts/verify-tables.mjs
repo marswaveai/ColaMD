@@ -2088,10 +2088,11 @@ try {
   // 5. 表外上下键在列表内代码块不误跳 `# `
   const listCode = '- item\n\n  ```py\n  # comment\n  x = 1\n  ```\n'
   await setDoc(listCode)
-  await cursor(listCode.indexOf('  x = 1'))
+  // 列表缩进是隐藏的容器前缀，代码行看得见的行首在缩进之后
+  await cursor(listCode.indexOf('x = 1'))
   await key('ArrowUp')
   const codeLineHead = await evaluate(`v.state.selection.main.head`)
-  const commentLineStart = listCode.indexOf('  # comment')
+  const commentLineStart = listCode.indexOf('# comment')
   check('列表内代码块按上键不跳过缩进与 # 注释符', codeLineHead === commentLineStart, JSON.stringify({ codeLineHead, commentLineStart }))
 
   // 6. 表格点击不露源码、格内行内公式可点开就地编辑，跨格复制可拿到纯文本与富文本

@@ -589,14 +589,18 @@ async function main() {
         const range = document.createRange()
         range.setStart(node, at)
         range.setEnd(node, at + 1)
-        return [{ left: range.getBoundingClientRect().left, text: line.textContent }]
+        // 代码行比的是深色底的左边：代码文字在底色里还要再留一格
+        const box = line.classList.contains('cm-md-codeblock')
+          ? line.getBoundingClientRect().left + parseFloat(getComputedStyle(line).borderLeftWidth) + parseFloat(getComputedStyle(line, '::after').left)
+          : null
+        return [{ left: box ?? range.getBoundingClientRect().left, text: line.textContent }]
       }
       return []
     })`)
     for (const [name, source, aligned] of [
       ['引用的多余分隔空格不改变正文起点', '> > 甲\n>   > 乙', true],
       ['列表里的引用正文在列表正文右侧', '- 甲\n\n  > 乙', false],
-      ['三层引用里的代码与同层正文对齐', '> > > 甲\n> > >\n> > > \`\`\`\n> > > 乙\n> > > \`\`\`', true],
+      ['三层引用里代码块的底色与同层正文对齐', '> > > 甲\n> > >\n> > > \`\`\`\n> > > 乙\n> > > \`\`\`', true],
     ]) {
       await setDoc(source)
       const rows = await quoteGeometry()

@@ -445,6 +445,63 @@ try {
     check(theme + ' 标题下方', close(gapBefore('三级正文'), 0.625) && close(gapBefore('四级正文'), 0.5))
     check(theme + ' 原文未改', await text(), spacingDoc)
   }
+  // 代码块的深色底从所在容器的正文列画起；一个制表符和两个空格对齐；
+  // 容器是引用时，代码行和块间留白上的竖线与同一引用的正文行重合。
+  const codeBoxCases = [
+    ['顶层', '参照\n\n```\n\tT\n  T\n```'],
+    ['列表一层', '- 参照\n\n  ```\n  \tT\n    T\n  ```'],
+    ['列表二层', '- 一\n  - 参照\n\n    ```\n    \tT\n      T\n    ```'],
+    ['列表三层', '1. 一\n   - 二\n     - 参照\n\n       ```\n       \tT\n         T\n       ```'],
+    ['两位序号', '9. 九\n10. 参照\n\n    ```\n    \tT\n      T\n    ```'],
+    ['以围栏开头的项', '- 参照\n- ```\n  \tT\n    T\n  ```'],
+    ['引用', '> 参照\n>\n> ```\n> \tT\n>   T\n> ```'],
+    ['引用里的列表', '> - 参照\n>\n>   ```\n>   \tT\n>     T\n>   ```'],
+    ['列表里的引用', '- 一\n\n  > 参照\n  >\n  > ```\n  > \tT\n  >   T\n  > ```'],
+    ['两层引用里的二层列表', '> > - 一\n> >   - 参照\n> >\n> >     ```\n> >     \tT\n> >       T\n> >     ```'],
+    ['二层列表里的两层引用', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > ```\n    > > \tT\n    > >   T\n    > > ```'],
+  ]
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, doc] of codeBoxCases) {
+      await reset(doc)
+      const m = await evaluate(`(() => {
+        const charLeft = (el, re) => {
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange()
+          for (let n; (n = walk.nextNode());) {
+            const i = n.textContent.search(re)
+            if (i >= 0) { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect().left }
+          }
+          return null
+        }
+        const lines = [...v.contentDOM.querySelectorAll(':scope > .cm-line')]
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const code = lines.filter(el => el.classList.contains('cm-md-codeblock') && el.textContent.includes('T'))
+        const box = getComputedStyle(code[0], '::after')
+        const bands = el => { const s = getComputedStyle(el, '::before'); return (s.backgroundPosition + ' ' + s.backgroundSize).match(/-?[\\d.]+(?=px)/g)?.map(Number) ?? [] }
+        const quoted = ref.classList.contains('cm-md-blockquote')
+        return {
+          refLeft: charLeft(ref, /参/),
+          boxLeft: code[0].getBoundingClientRect().left + parseFloat(getComputedStyle(code[0]).borderLeftWidth) + parseFloat(box.left),
+          textLeft: code.map(el => charLeft(el, /T/)),
+          inset: parseFloat(getComputedStyle(code[0]).paddingLeft) - parseFloat(box.left),
+          codeFont: parseFloat(getComputedStyle(code[0]).fontSize),
+          quoted,
+          refBands: quoted ? bands(ref) : [],
+          otherBands: quoted ? [...code, ...v.contentDOM.querySelectorAll('.cm-md-block-space.cm-md-blockquote')].map(bands) : [],
+          text: v.state.doc.toString(),
+        }
+      })()`)
+      const near = (a, b, tolerance = 1) => Math.abs(a - b) <= tolerance
+      check(`${theme} 代码底色与正文列对齐：${name}`, near(m.boxLeft, m.refLeft, 1.5) || `底色 ${m.boxLeft} 正文 ${m.refLeft}`)
+      check(`${theme} 代码文字在底色内留一格：${name}`, near(m.inset, m.codeFont, 0.5) || `内边距 ${m.inset} 字号 ${m.codeFont}`)
+      check(`${theme} 制表符与两个空格对齐：${name}`, near(m.textLeft[0], m.textLeft[1]) || JSON.stringify(m.textLeft))
+      if (m.quoted) {
+        check(`${theme} 代码行与留白的竖线和正文行重合：${name}`,
+          m.otherBands.every(b => b.length === m.refBands.length && b.every((x, i) => near(x, m.refBands[i], 0.5))) || JSON.stringify([m.refBands, m.otherBands]))
+      }
+      check(`${theme} 原文未改：${name}`, m.text, doc)
+    }
+  }
   await evaluate("document.body.className='theme-elegant'")
   for (let blanks = 0; blanks <= 3; blanks++) {
     const doc = '上文\n' + '\n'.repeat(blanks) + '### 标题\n\n下文'
