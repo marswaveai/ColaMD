@@ -257,6 +257,9 @@ async function run(win, files) {
     ['引用里的列表跨项', '> - ⟦甲\n> - 乙⟧', '- 甲\n- 乙', ['!<blockquote>', '<ul><li>甲</li><li>乙</li></ul>']],
     ['引用里的列表跨出', '> - ⟦甲\n> - 乙\n\n正文⟧', '> - 甲\n> - 乙\n\n正文', ['<blockquote><ul><li>甲</li><li>乙</li></ul></blockquote><p>正文</p>']],
     ['嵌套引用里', '> > ⟦内一\n> > 内二⟧', '内一\n内二'],
+    // 从块的开头选到结尾是选中了整个块（全选只有一个列表或引用的文档），标记要带上
+    ['整个引用从标记选起', '⟦> 甲\n> 乙⟧', '> 甲\n> 乙', ['<blockquote><p>甲</p><p>乙</p></blockquote>']],
+    ['整个列表项从标记选起', '⟦- 一\n\n  ```js\n  \ta\n  ```⟧', '- 一\n\n  ```js\n  \ta\n  ```', ['<ul><li><p>一</p><pre><code>\ta</code></pre></li></ul>']],
     ['引用里的标题跨块', '> ### ⟦引用标题\n> 正文⟧', '### 引用标题\n正文', ['!<blockquote>', '<h3>引用标题</h3><p>正文</p>']],
     // 代码块：在里面只给代码，跨出去补齐围栏
     ['代码块里多行', '```js\n⟦const a = 1\nconst b = 2⟧\n```', 'const a = 1\nconst b = 2', ['<pre><code>const a = 1\nconst b = 2</code></pre>']],

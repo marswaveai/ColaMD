@@ -10,6 +10,7 @@
 // 验收脚本直接消费那一半，所以保真的证明不需要真实浏览器。
 
 import { tableEditing } from './table-editing'
+import { containerPaste } from './paste-input'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
 import { undo, redo } from '@codemirror/commands'
@@ -103,6 +104,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 不装这一条，检索面板会以为高亮画上了，实际什么也没发生。
     searchHighlightField,
     tableEditing,
+    // 多行粘贴留在插入点所在的列表、引用和代码块里（见 paste-input.ts）
+    containerPaste,
     editableCompartment.of(EditorView.editable.of(options.editable ?? true)),
     // 文档变化的唯一出口：把新文本交给外壳
     EditorView.updateListener.of((update) => {

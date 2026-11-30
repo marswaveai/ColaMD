@@ -1197,9 +1197,10 @@ async function checkListTableExport(renderer) {
     check('列表外段落保留行首空格', ordinaryResult.paragraph === '  保留段首空格' && ordinaryResult.unchanged, ordinaryResult.html)
     check('普通引用保留段落边界', JSON.stringify(ordinaryResult.quoted) === JSON.stringify(['引用第一行','引用第二行']), ordinaryResult.html)
     for (const [name, source, expected, copied] of [
-      ['引用每层有独立结构', '> 甲\n>\n> > 乙\n>\n> 丙', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>', '<p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p>'],
-      ['整选多层引用保留内层', '> > 甲\n> >\n> > 乙', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>', '<blockquote><p>甲</p><p>乙</p></blockquote>'],
-      ['列表项内的引用留在原项', '- 甲\n\n  > 乙', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>', '<p>甲</p><blockquote><p>乙</p></blockquote>'],
+      // 从头选到尾是选中了整个块，复制和导出一样保留最外层的引用与列表
+      ['引用每层有独立结构', '> 甲\n>\n> > 乙\n>\n> 丙', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>'],
+      ['整选多层引用保留内层', '> > 甲\n> >\n> > 乙', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>'],
+      ['列表项内的引用留在原项', '- 甲\n\n  > 乙', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>'],
       ['缩进代码保持字面内容和换行', '    7. 甲\n    9. 乙', '<pre><code>7. 甲\n9. 乙</code></pre>', null],
       ['没有闭合围栏时保留最后一行', '`\x60\x60\n甲\n乙', '<pre><code>甲\n乙</code></pre>', null],
       ['转义引用符号只输出正文字符', '> > \\> 甲', '<blockquote><blockquote><p>&gt; 甲</p></blockquote></blockquote>', null],
