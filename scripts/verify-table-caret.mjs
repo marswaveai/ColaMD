@@ -108,7 +108,15 @@ try {
       cell: { left: rect.left + parseFloat(style.paddingLeft), right: rect.right - parseFloat(style.paddingRight), top: rect.top, bottom: rect.bottom },
     }
   })()`)
+  // 格内换行等编辑会重建表格部件，新单元格要等下一次更新才挂进页面。
+  const waitCell = async (row, column) => {
+    for (let n = 0; n < 60; n++) {
+      if (await evaluate(`!!v.contentDOM.querySelector('[data-table-row="${row}"] [data-column="${column}"]')`)) return
+      await pause(50)
+    }
+  }
   const inside = async (name, row, column) => {
+    await waitCell(row, column)
     const result = await geometry(row, column), { caret, cell } = result
     check(name, caret && caret.left >= cell.left - 2 && caret.left <= cell.right + 2 && caret.top >= cell.top - 1 && caret.bottom <= cell.bottom + 1, result)
     check(`${name} 源码在同格`, result.head >= result.source.from && result.head <= result.source.to, result)
