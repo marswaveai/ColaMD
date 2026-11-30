@@ -931,6 +931,23 @@ async function main() {
       check('粘贴多行留在原容器：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
     }
 
+    // 12d. 引用、列表里的代码块：退格和 Delete 接行时连同隐藏的容器前缀一起删
+    for (const [name, doc, at, keyName, expected] of [
+      ['列表代码行首退格接上一行', '- item\n\n  ```py\n  # comment\n  x = 1\n  ```', 30, 'Backspace', '- item\n\n  ```py\n  # commentx = 1\n  ```'],
+      ['引用代码行首退格接上一行', '> ```py\n> # comment\n> x = 1\n> ```', 22, 'Backspace', '> ```py\n> # commentx = 1\n> ```'],
+      ['二层列表代码行首退格接上一行', '- a\n  - b\n\n    ```\n    l1\n    l2\n    ```', 30, 'Backspace', '- a\n  - b\n\n    ```\n    l1l2\n    ```'],
+      ['列表代码空行退格删掉这一行', '- item\n\n  ```py\n  a\n  \n  ```', 22, 'Backspace', '- item\n\n  ```py\n  a\n  ```'],
+      ['列表代码行尾 Delete 接下一行', '- item\n\n  ```py\n  # comment\n  x = 1\n  ```', 27, 'Delete', '- item\n\n  ```py\n  # commentx = 1\n  ```'],
+      ['引用代码行尾 Delete 接下一行', '> ```py\n> # comment\n> x = 1\n> ```', 19, 'Delete', '> ```py\n> # commentx = 1\n> ```'],
+      ['首行代码行首退格不并进开头围栏', '> ```py\n> x = 1\n> ```', 10, 'Backspace', '> ```py\n> x = 1\n> ```'],
+      ['末行代码行尾 Delete 不拆收尾围栏', '> ```py\n> x = 1\n> ```', 15, 'Delete', '> ```py\n> x = 1\n> ```'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at)
+      await press(renderer, keyName)
+      check('容器代码接行：' + name, (await docOf()) === expected, JSON.stringify(await docOf()))
+    }
+
     // 13. 围栏代码块闭合行之后紧接粘贴/新建有序列表，正常参与重排
     await setDoc('```\ncode\n```')
     await setCursor(12)

@@ -587,6 +587,36 @@ function deleteAtLineStart(view: EditorView): boolean {
 }
 
 /** 合并相邻的可编辑行，同时跳过目标行本来不可见的容器前缀。 */
+/**
+ * 引用、列表里的代码块：行首退格、上一行行尾 Delete 把两行接起来，连同被接那一行的容器前缀一起删。
+ * 前缀是隐藏的，只删换行会把 `>` 或列表缩进接进代码里；只删前缀会让这一行掉出容器。
+ */
+function joinContainerCode(view: EditorView, direction: -1 | 1): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (view.composing || state.readOnly || !range.empty || state.selection.ranges.length !== 1) return false
+  const line = state.doc.lineAt(range.head)
+  const target = direction < 0 ? line : line.number < state.doc.lines ? state.doc.line(line.number + 1) : null
+  if (!target || target.number === 1) return false
+  const code = ancestorAt(syntaxTree(state), target.from, 'FencedCode', 1) ?? ancestorAt(syntaxTree(state), target.from, 'CodeBlock', 1)
+  if (!code || code.parent?.name === 'Document' || state.doc.lineAt(code.from).number >= target.number || code.to < target.from) return false
+  const prefixEnd = renderedLinePrefix(state, target)
+  if (prefixEnd === target.from) return false
+  if (direction < 0 ? range.head !== prefixEnd : range.head !== line.to) return false
+  // 接到围栏上会改掉语言标记或拆掉收尾围栏，这一下什么也不做
+  const fence = code.name === 'FencedCode' && (state.doc.lineAt(code.from).number === target.number - 1 && direction < 0
+    || direction > 0 && code.lastChild?.name === 'CodeMark' && code.lastChild.from >= target.from && code.lastChild.from <= target.to)
+  if (fence) return true
+  const from = target.from - 1
+  view.dispatch({
+    changes: { from, to: prefixEnd },
+    selection: { anchor: from },
+    scrollIntoView: true,
+    userEvent: direction < 0 ? 'delete.backward' : 'delete.forward',
+  })
+  return true
+}
+
 function deleteNextLinePrefix(view: EditorView): boolean {
   const { state } = view
   const range = state.selection.main
@@ -1165,8 +1195,10 @@ export const listInput: Extension = [
     { key: 'Enter', run: handleEnter },
     { key: 'Shift-Enter', run: handleShiftEnter },
     { key: 'Backspace', run: deleteTaskBox },
+    { key: 'Backspace', run: (view) => joinContainerCode(view, -1) },
     { key: 'Backspace', run: deleteAtLineStart },
     { key: 'Backspace', run: view => !view.state.readOnly && !view.composing && deleteMarkupBackward(view) },
+    { key: 'Delete', run: (view) => joinContainerCode(view, 1) },
     { key: 'Delete', run: deleteNextLinePrefix },
     { key: 'Tab', run: (view) => handleTab(view, 1) },
     { key: 'Shift-Tab', run: (view) => handleTab(view, -1) },
