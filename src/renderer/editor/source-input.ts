@@ -2,17 +2,8 @@ import { ChangeSet, Text } from '@codemirror/state'
 import { BULLET_INDENT, adjustLeadEdit } from './list-model'
 
 export function bindSourceTab(source: HTMLTextAreaElement): void {
-  let transferFocus = false
-  source.addEventListener('blur', () => { transferFocus = false })
   source.addEventListener('keydown', event => {
-    // 与渲染编辑器一致，Escape 后仍可以用 Tab 离开文本区。
-    if (event.key === 'Escape') {
-      transferFocus = true
-      return
-    }
-    const allowFocus = transferFocus
-    transferFocus = false
-    if (event.key !== 'Tab' || allowFocus || event.defaultPrevented || event.isComposing
+    if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing
       || event.metaKey || event.ctrlKey || event.altKey || source.readOnly) return
     event.preventDefault()
     const { value, selectionStart: start, selectionEnd: end, selectionDirection } = source
