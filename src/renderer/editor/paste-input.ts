@@ -11,6 +11,10 @@ import type { EditorState } from '@codemirror/state'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { bodyStart, continuationPrefix } from './copy-markdown'
 import { parseListLine } from './list-model'
+import { htmlToMarkdown } from './html-to-markdown'
+
+/** ColaMD 自己复制出去的 HTML 带这个标记；粘回来时用同一次复制里的 Markdown 原文，不走有损的往返。 */
+export const COPY_MARKER = '<meta name="generator" content="ColaMD">'
 
 const CONTAINERS = /^(Blockquote|ListItem)$/
 
@@ -82,13 +86,24 @@ export function containerPasteEdit(state: EditorState, text: string): PasteEdit 
   return { from, to, insert: joinLines(lines, continuationPrefix(state, tree, line.from, body)) }
 }
 
+/** 富文本处复制来的 HTML 换成的 Markdown；代码块里、ColaMD 自己复制的、没有格式的都不换。 */
+function pastedMarkdown(state: EditorState, html: string): string | null {
+  if (!html || html.includes(COPY_MARKER)) return null
+  const tree = ensureSyntaxTree(state, state.doc.lineAt(state.selection.main.from).to, 50) ?? syntaxTree(state)
+  const { code, table } = contextAt(tree, state.selection.main.from, -1)
+  if (code || table) return null
+  return htmlToMarkdown(html)
+}
+
 export const containerPaste = EditorView.domEventHandlers({
   paste(event, view) {
     if (view.state.readOnly || !view.state.facet(EditorView.editable) || view.state.selection.ranges.length > 1) return false
-    let text = event.clipboardData?.getData('text/plain')
+    const markdown = pastedMarkdown(view.state, event.clipboardData?.getData('text/html') ?? '')
+    let text = markdown ?? event.clipboardData?.getData('text/plain')
     if (!text) return false
-    for (const filter of view.state.facet(EditorView.clipboardInputFilter)) text = filter(text, view.state)
-    const edit = containerPasteEdit(view.state, text)
+    if (markdown === null) for (const filter of view.state.facet(EditorView.clipboardInputFilter)) text = filter(text, view.state)
+    const { from, to } = view.state.selection.main
+    const edit = containerPasteEdit(view.state, text) ?? (markdown === null ? null : { from, to, insert: text })
     if (!edit) return false
     event.preventDefault()
     view.dispatch({

@@ -1212,7 +1212,7 @@ async function checkListTableExport(renderer) {
         v.dispatch({ selection: { anchor: 0, head: source.length } })
         const data = new DataTransfer()
         v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
-        return { html, copied: data.getData('text/html'), source: v.state.doc.toString() }
+        return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', ''), source: v.state.doc.toString() }
       })()`)
       check(name, got.html === expected && (copied === null || got.copied === copied) && got.source === source, JSON.stringify(got))
     }
@@ -1224,7 +1224,7 @@ async function checkListTableExport(renderer) {
       v.dispatch({ selection: { anchor: doc.indexOf('父文'), head: doc.length } })
       const data = new DataTransfer()
       v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
-      return { html, copied: data.getData('text/html') }
+      return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', '') }
     })()`)
     check('列表包引用再包列表时保留两个子项',
       mixedResult.html === '<blockquote><ul><li><p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote></li></ul></blockquote>', mixedResult.html)

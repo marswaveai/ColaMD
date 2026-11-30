@@ -13,6 +13,7 @@ import { type EditorState, type SelectionRange } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { createEditorCore, getEditorHandle, type EditorHandle } from './core'
 import { finishTableComposition } from './table-editing'
+import { COPY_MARKER } from './paste-input'
 import { footnoteDefinitions } from './footnotes'
 import { selectionHTMLFrom } from './clean-html'
 import { renderWholeDocument, restoreViewport } from '../print-layout'
@@ -414,7 +415,7 @@ async function writeRichCopy(
     await navigator.clipboard.write([
       new ClipboardItem({
         'text/plain': new Blob([text], { type: 'text/plain' }),
-        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/html': new Blob([COPY_MARKER + html], { type: 'text/html' }),
       }),
     ])
   } catch (error) {
@@ -449,7 +450,7 @@ function setupRichCopy(root: HTMLElement): void {
     event.clipboardData?.setData('text/plain', text)
     if (selectionRendered(view)) {
       const html = selectionHTML(view, ranges)
-      if (html) event.clipboardData?.setData('text/html', html)
+      if (html) event.clipboardData?.setData('text/html', COPY_MARKER + html)
       event.preventDefault()
       return
     }

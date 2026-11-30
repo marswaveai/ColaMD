@@ -1631,7 +1631,7 @@ try {
 
   // 同一行跨格复制：富文本口味是选中的这几格组成的一行表格，没选到的字不补进去
   const copyRow = '| 名称 | 数量 | 备注 |\n|---|---:|---|\n| 苹果 | 12 |  |\n'
-  const copyEvent = () => evaluate(`(() => { const data = new DataTransfer(); v.contentDOM.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return {plain: data.getData('text/plain'), html: data.getData('text/html')} })()`)
+  const copyEvent = () => evaluate(`(() => { const data = new DataTransfer(); v.contentDOM.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return {plain: data.getData('text/plain'), html: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', '')} })()`)
   await setDoc(copyRow)
   await select('果 | 12', 0, '果 | 12'.length)
   let copied = await copyEvent()

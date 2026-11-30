@@ -931,6 +931,39 @@ async function main() {
       check('粘贴多行留在原容器：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
     }
 
+    // 12c. 别处复制来的富文本粘贴成 Markdown；没有格式的、代码块里的、ColaMD 自己复制的用纯文本
+    for (const [name, doc, at, text, html, expected] of [
+      ['GitHub 说明文档', '', 0, 'x',
+        '<h2>安装</h2><p>运行 <code>npm i</code> 然后看 <a href="https://a.b/c_(d)">文档</a>。</p><pre lang="bash"><code class="language-bash">npm i\nnpm run dev\n</code></pre><ul><li><input type="checkbox" checked disabled> 完成</li><li><input type="checkbox" disabled> 未完成<ul><li>子项</li></ul></li></ul><blockquote><p>提示</p><ul><li>引用里的项</li></ul></blockquote><table><thead><tr><th>名</th><th>值</th></tr></thead><tbody><tr><td>a|b</td><td><strong>1</strong></td></tr></tbody></table><hr><p><img src="https://a.b/x.png" alt="图"> <img src="data:image/png;base64,AAAA" alt="内嵌"></p>',
+        '## 安装\n\n运行 `npm i` 然后看 [文档](<https://a.b/c_(d)>)。\n\n```bash\nnpm i\nnpm run dev\n```\n\n- [x] 完成\n- [ ] 未完成\n  - 子项\n\n> 提示\n>\n> - 引用里的项\n\n| 名 | 值 |\n| --- | --- |\n| a\\|b | **1** |\n\n---\n\n![图](https://a.b/x.png) 内嵌'],
+      ['Google 文档的样式粗斜体', '', 0, 'x',
+        '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr"><span style="font-weight:700;">粗体</span><span style="font-weight:400;"> 普通 </span><span style="font-style:italic;">斜体</span><span style="text-decoration:line-through;">删除</span></p><ol><li dir="ltr"><p dir="ltr"><span>第一</span></p></li><li dir="ltr"><p dir="ltr"><span>第二</span></p></li></ol></b>',
+        '**粗体** 普通 *斜体*~~删除~~\n\n1. 第一\n2. 第二'],
+      ['Word 的列表段落', '', 0, 'x',
+        '<html><head><style>p.MsoNormal{}</style></head><body><p class=MsoNormal>正文<o:p></o:p></p><p class=MsoListParagraphCxSpFirst style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span>甲<o:p></o:p></p><p class=MsoListParagraphCxSpLast style="mso-list:l0 level2 lfo1"><span style="mso-list:Ignore">o<span>&nbsp;</span></span>乙<o:p></o:p></p></body></html>',
+        '正文\n\n- 甲\n  - 乙'],
+      ['编辑器复制的代码保留空白', '', 0, 'if (a) {\n  b()\n}',
+        '<div style="white-space: pre;"><div><span style="color: #c586c0;">if</span> (a) {</div><div>  <span>b</span>()</div><div>}</div></div>',
+        'if (a) {\n  b()\n}'],
+      ['正文里的 Markdown 字符转义', '', 0, 'x',
+        '<p>1. 不是列表 a*b snake_case _强_ $5 &lt;div&gt; # 号 [注]</p><p># 不是标题</p>',
+        '1\\. 不是列表 a\\*b snake_case \\_强\\_ \\$5 \\<div> # 号 \\[注\\]\n\n\\# 不是标题'],
+      ['换行保留、空白折叠', '', 0, 'x', '<p>第一行<br>第二行\n   多个   空格</p>', '第一行\n第二行 多个 空格'],
+      ['粘进引用补引用标记', '> 引用', 4, 'x', '<p><b>甲</b></p><p>乙</p>', '> 引用**甲**\n>\n> 乙'],
+      ['粘进列表项补缩进', '- 项', 3, 'x', '<p><b>甲</b></p><p>乙</p>', '- 项**甲**\n\n  乙'],
+      ['代码块里用纯文本', '```\nx\n```', 5, 'plain\ntext', '<p><b>粗</b></p>', '```\nxplain\ntext\n```'],
+      ['ColaMD 自己复制的用原文', '', 0, '**原文**', '<meta name="generator" content="ColaMD"><p><strong>原文</strong></p>', '**原文**'],
+      ['只有 HTML 没有纯文本', '', 0, null, '<p>只有<em>HTML</em></p>', '只有*HTML*'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at)
+      await evaluate(renderer, `(() => { const d = new DataTransfer(); ${text === null ? '' : `d.setData('text/plain', ${JSON.stringify(text)});`} d.setData('text/html', ${JSON.stringify(html)}); ${VIEW}.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`)
+      await sleep(60)
+      const pasted = await docOf()
+      await press(renderer, 'KeyZ', 4)
+      check('富文本粘贴：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
+    }
+
     // 12d. 引用、列表里的代码块：退格和 Delete 接行时连同隐藏的容器前缀一起删
     for (const [name, doc, at, keyName, expected] of [
       ['列表代码行首退格接上一行', '- item\n\n  ```py\n  # comment\n  x = 1\n  ```', 30, 'Backspace', '- item\n\n  ```py\n  # commentx = 1\n  ```'],
