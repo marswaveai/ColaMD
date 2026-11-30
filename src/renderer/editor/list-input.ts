@@ -7,9 +7,9 @@
 // 无序列表保留既有手感：行中回车续标记、待办框后退格只拆框、缩进落在 `> ` 之后。
 // 引用段落和列表项续段里回车新起一段，空段上回车退出一层引用（与顶层段落一致）。
 
-import { EditorView, keymap } from '@codemirror/view'
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
-import { getIndentUnit, syntaxTree } from '@codemirror/language'
+import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
+import { getIndentUnit, indentUnit, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 import { renderedLinePrefix } from './live-preview'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
@@ -524,8 +524,8 @@ function deleteAtLineStart(view: EditorView): boolean {
   const quoteLen = quotePrefix.length
   const bodyFrom = line.from + quoteLen
   const body = line.text.slice(quoteLen)
-  const leadingTab = quoteLen > 0 ? /^[ \t]*\u200b\t/.exec(body)?.[0] : undefined
-  if (leadingTab && range.head === bodyFrom + leadingTab.length && body[leadingTab.length] !== '\t') {
+  // 退掉正文前导的最后一个制表符时，连同它前面的保护字符一起删，不留下看不见的字符。
+  if (state.sliceDoc(range.head - 2, range.head) === QUOTE_TAB_GUARD + '\t' && state.sliceDoc(range.head, range.head + 1) !== '\t') {
     view.dispatch({
       changes: { from: range.head - 2, to: range.head },
       selection: { anchor: range.head - 2 },
@@ -628,20 +628,29 @@ function deleteNextLinePrefix(view: EditorView): boolean {
   return true
 }
 
-/** 代码语法树区分代码正文、真正的引用标记和列表缩进。 */
-function codeBodyStart(code: SyntaxNode, line: Line): number {
+/** 代码语法树区分代码正文、真正的引用标记和列表缩进。围栏标记行没有正文，返回 null。 */
+function codeBodyAt(state: EditorState, code: SyntaxNode, line: Line): { from: number; missingPrefix: string } | null {
+  const first = state.doc.lineAt(code.from)
+  if (code.name === 'FencedCode' && first.number === line.number) return null
   for (let child = code.childAfter(line.from); child && child.from < line.to; child = child.nextSibling) {
-    if (child.name === 'CodeMark') break
-    if (child.name === 'CodeText') return Math.max(line.from, child.from)
+    if (child.name === 'CodeMark') return null
+    if (child.name === 'CodeText') return { from: Math.max(line.from, child.from), missingPrefix: '' }
   }
-  return line.to
+  // 空代码行可能缺少容器前缀，写字前先补齐，代码才留在原来的引用或列表里。
+  const prefix = continuationPrefix(state, first.from, code.from)
+  const missingPrefix = prefix.startsWith(line.text) ? prefix.slice(line.length) : ''
+  return { from: line.to, missingPrefix }
 }
 
-function handleCodeTab(view: EditorView, start: number, end: number, direction: 1 | -1): boolean {
+/**
+ * 代码区的 Tab 只改代码正文：光标处写制表符，选区按行增加缩进；Shift+Tab 只退代码自己的缩进。
+ * 外层引用标记、列表缩进和围栏都不动。
+ */
+function editCodeIndentation(view: EditorView, start: number, end: number, direction: 1 | -1): boolean {
   const { state } = view
   const { tree, fmEnd } = getTreeAndFm(state)
   const range = state.selection.main
-  const specs: { from: number; to: number; insert: string }[] = []
+  const specs: { from: number; to?: number; insert: string }[] = []
   let foundCode = false
   for (let n = start; n <= end; n++) {
     const line = state.doc.line(n)
@@ -649,10 +658,15 @@ function handleCodeTab(view: EditorView, start: number, end: number, direction: 
     const code = excludedBlockAt(tree, line.to, -1) ?? excludedBlockAt(tree, line.from, 1)
     if (code?.name !== 'FencedCode' && code?.name !== 'CodeBlock') continue
     if (isEmptyListCode(state.doc, code)) continue
-    // 普通 Tab 在代码区保持原文和选区，也不交给默认的整行缩进。
-    if (direction === 1) return true
     foundCode = true
-    const from = codeBodyStart(code, line)
+    const body = codeBodyAt(state, code, line)
+    if (!body) continue
+    const { from, missingPrefix } = body
+    if (direction === 1) {
+      const pos = range.empty ? Math.max(from, range.head) : from
+      specs.push({ from: pos, insert: missingPrefix + (range.empty ? '\t' : state.facet(indentUnit)) })
+      continue
+    }
     const leading = /^[ \t]*/.exec(state.sliceDoc(from, line.to))![0]
     const edit = adjustLeadEdit(leading, -getIndentUnit(state))
     if (edit.removeChars === 0) continue
@@ -671,7 +685,7 @@ function handleCodeTab(view: EditorView, start: number, end: number, direction: 
       changes,
       selection: EditorSelection.range(changes.mapPos(range.anchor, 1), changes.mapPos(range.head, 1)),
       scrollIntoView: true,
-      userEvent: 'delete.dedent',
+      userEvent: direction === 1 ? 'input.indent' : 'delete.dedent',
       annotations: preserveListNumbering.of(true),
     })
   }
@@ -696,13 +710,13 @@ function handleTab(view: EditorView, direction: 1 | -1): boolean {
   const endLine = state.doc.lineAt(endPos)
 
   if (startLine.number === endLine.number) {
-    if (handleCodeTab(view, startLine.number, endLine.number, direction)) return true
+    if (editCodeIndentation(view, startLine.number, endLine.number, direction)) return true
     if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
     return indentSingleLine(view, startLine.number, direction)
   }
 
   return indentMultiLineSelection(view, startLine.number, endLine.number, direction)
-    || handleCodeTab(view, startLine.number, endLine.number, direction)
+    || editCodeIndentation(view, startLine.number, endLine.number, direction)
 }
 
 /**
@@ -802,6 +816,26 @@ function indentParent(
   return { parsed: tight.parsed, acrossBlock: false }
 }
 
+/**
+ * 在正文 `[from, to)` 处写一个制表符。写在正文最前面时，前导制表符会被 Markdown 当成
+ * 代码缩进（或列表、引用前缀的一部分），所以先垫一个零宽保护字符，正文仍是原来的块。
+ */
+function insertBodyTab(view: EditorView, bodyFrom: number, from: number, to: number, guarded: boolean): void {
+  const { state } = view
+  const lineEnd = state.doc.lineAt(bodyFrom).to
+  const guard = /^[ \t]*\u200b/.exec(state.sliceDoc(bodyFrom, lineEnd))?.[0]
+  const start = Math.min(lineEnd, Math.max(from, bodyFrom + (guard?.length ?? 0)))
+  const end = Math.min(lineEnd, Math.max(to, start))
+  const insert = guarded && !guard && !/[^ \t]/.test(state.sliceDoc(bodyFrom, start)) ? QUOTE_TAB_GUARD + '\t' : '\t'
+  view.dispatch({
+    changes: { from: start, to: end, insert },
+    selection: { anchor: start + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input',
+    annotations: preserveListNumbering.of(true),
+  })
+}
+
 function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -1): boolean {
   const { state } = view
   const { tree, fmEnd } = getTreeAndFm(state)
@@ -853,34 +887,13 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
       }
     }
 
-    if (!quotePrefix) {
-      // 普通非列表行（非代码围栏）在空选区按 Tab 插入制表符而非调用 indentMore 强推整行首空格，
-      // 避免敲完 `1.` / `-` 按 Tab 时整行缩进或误触发列表续行；Shift+Tab 交回默认减缩进。
-      if (direction === 1 && range.empty) {
-        view.dispatch({
-          changes: { from: range.head, to: range.head, insert: '\t' },
-          selection: { anchor: range.head + 1 },
-          scrollIntoView: true,
-          userEvent: 'input',
-        })
-        return true
-      }
-      return false
-    }
+    // 普通行和引用行的 Tab 都是在光标处写制表符（有选区就替换选区），不整行缩进。
+    // 普通空行不加保护：只有空白的行仍是段落分隔。
     if (direction === 1) {
-      const guard = /^[ \t]*\u200b/.exec(body)?.[0]
-      const from = Math.max(range.from, bodyFrom + (guard?.length ?? 0))
-      const to = Math.max(range.to, from)
-      const insert = !guard && !/[^ \t]/.test(state.sliceDoc(bodyFrom, from))
-        ? QUOTE_TAB_GUARD + '\t' : '\t'
-      view.dispatch({
-        changes: { from, to, insert },
-        selection: { anchor: from + insert.length },
-        scrollIntoView: true,
-        userEvent: 'input',
-      })
+      insertBodyTab(view, bodyFrom, range.from, range.to, !!quotePrefix || body.trim() !== '')
       return true
     }
+    if (!quotePrefix) return false
     const spaces = /^[ \t]+/.exec(body)?.[0] ?? ''
     if (!spaces) return true
     const edit = adjustLeadEdit(spaces, -BULLET_INDENT)
@@ -906,18 +919,8 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
   if (direction === 1) {
     const target = indentParent(state, block, lineNumber, actualItem)
     if (!target) {
-      if (!range.empty) return true
-      const bodyFrom = line.from + self.contentOffset
-      const at = Math.max(range.head, bodyFrom)
-      // 非空项首字前的 Tab 会成为列表前缀的一部分，可能把正文解析成缩进代码。
-      if (!self.isEmpty && !/[^ \t]/.test(state.sliceDoc(bodyFrom, at))) return true
-      view.dispatch({
-        changes: { from: at, insert: '\t' },
-        selection: { anchor: at + 1 },
-        scrollIntoView: true,
-        userEvent: 'input',
-        annotations: preserveListNumbering.of(true),
-      })
+      // 没有可挂靠的同级前项：在正文光标处写制表符。空项不加保护，原有的空项连按 Tab 不变。
+      insertBodyTab(view, line.from + self.contentOffset, range.from, range.to, !self.isEmpty)
       return true
     }
 
@@ -1128,7 +1131,34 @@ const selectOrderedMarkOnDoubleClick = Prec.high(EditorView.domEventHandlers({
   },
 }))
 
+const hiddenTabGuard = Decoration.replace({})
+
+function tabGuardDecorations(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>()
+  for (const { from, to } of view.visibleRanges) {
+    const text = view.state.sliceDoc(from, to)
+    for (let i = text.indexOf(QUOTE_TAB_GUARD + '\t'); i >= 0; i = text.indexOf(QUOTE_TAB_GUARD + '\t', i + 2)) {
+      builder.add(from + i, from + i + 1, hiddenTabGuard)
+    }
+  }
+  return builder.finish()
+}
+
+/** 前导制表符的保护字符不占位置，光标左右移动时一步跨过。 */
+const tabGuardPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet
+  constructor(view: EditorView) { this.decorations = tabGuardDecorations(view) }
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.viewportChanged) this.decorations = tabGuardDecorations(update.view)
+  }
+}, {
+  decorations: plugin => plugin.decorations,
+  provide: plugin => EditorView.atomicRanges.of(view => view.plugin(plugin)?.decorations ?? Decoration.none),
+})
+
 export const listInput: Extension = [
+  // 比特殊字符标记优先：否则零宽保护字符会被画成红点。
+  Prec.highest(tabGuardPlugin),
   selectOrderedMarkOnDoubleClick,
   strippedItemField,
   Prec.high(keymap.of([
