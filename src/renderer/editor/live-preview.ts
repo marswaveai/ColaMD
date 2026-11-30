@@ -28,7 +28,7 @@ import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import katex from 'katex'
 import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRange } from './math-scan'
 import { inlineMathClickOffset } from './inline-math-click'
-import { QUOTE_PREFIX_RE, countQuotes, expandIndent, parseListLine } from './list-model'
+import { QUOTE_PREFIX_RE, countQuotes, expandIndent, isEmptyListCode, parseListLine } from './list-model'
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteDefinitions, footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
@@ -1423,12 +1423,7 @@ function collectBlocks(
       case 'CodeBlock':
       case 'FencedCode': {
         const fenced = node.name === 'FencedCode'
-        if (!fenced && node.node.parent?.name === 'ListItem') {
-          const line = state.doc.lineAt(node.from)
-          const mark = node.node.parent.getChild('ListMark')
-          // 空项正文中的制表符可能被解析成缩进代码。只有空白时仍按空列表项显示。
-          if (mark && mark.from >= line.from && node.to <= line.to && !state.sliceDoc(node.from, node.to).trim()) return false
-        }
+        if (!fenced && isEmptyListCode(state.doc, node.node)) return false
         // 右上角的复制按钮挂在第一行（围栏那一行）末尾，鼠标悬停代码块时才显形。
         // 导出态不加：导出的是一篇文档，不是编辑器此刻的样子。
         const code = !fenced || exportingCleanly(state) ? '' : codeInsideFence(state, node)

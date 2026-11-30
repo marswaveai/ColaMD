@@ -215,24 +215,27 @@ const scenarios = [
   { name: '引用首字前退格同时移除最后一个 Tab 和前导保护字符',
     doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
     expect: '> 引用', expectHead: (d) => at(d, '引用') },
-  { name: '引用内围栏代码 Tab 插在光标处',
+  { name: '顶层围栏代码 Tab 保留原文和光标',
+    doc: '```md\n甲乙\n```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '```md\n甲乙\n```', expectHead: (d) => at(d, '乙') },
+  { name: '引用内围栏代码 Tab 保留原文和光标',
     doc: '> ```md\n> 甲乙\n> ```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
-    expect: '> ```md\n> 甲\t乙\n> ```', expectHead: (d) => at(d, '乙') },
-  { name: '引用内缩进代码 Tab 保留引用与缩进代码前缀',
+    expect: '> ```md\n> 甲乙\n> ```', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码连续 Tab 保留原文和光标',
     doc: '>     甲乙', cursor: (d) => [at(d, '乙')], keys: ['Tab', 'Tab'],
-    expect: '>     甲\t\t乙', expectHead: (d) => at(d, '乙') },
+    expect: '>     甲乙', expectHead: (d) => at(d, '乙') },
   { name: '引用内缩进代码 Shift+Tab 只移除额外的代码缩进',
     doc: '>     甲\n>       乙', cursor: (d) => [d.length], keys: [['Tab', 8], ['Tab', 8]],
     expect: '>     甲\n>     乙', expectHead: (d) => d.length },
   { name: '列表内围栏代码 Shift+Tab 不删维持列表归属的空格',
     doc: '- 项目\n\n  ```md\n  甲\n    乙\n  ```', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8], ['Tab', 8]],
     expect: '- 项目\n\n  ```md\n  甲\n  乙\n  ```', expectHead: (d) => at(d, '乙') + 1 },
-  { name: '列表内围栏空代码行 Tab 补齐容器前缀后写制表符',
+  { name: '列表内围栏空代码行 Tab 保留原文和光标',
     doc: '- 项目\n\n  ```md\n\n  ```', cursor: (d) => [at(d, 'md\n') + 3], keys: ['Tab'],
-    expect: '- 项目\n\n  ```md\n  \t\n  ```', expectHead: (d) => at(d, '\t') + 1 },
-  { name: '多选引用代码 Tab 只缩进代码内容',
+    expect: '- 项目\n\n  ```md\n\n  ```', expectHead: (d) => at(d, 'md\n') + 3 },
+  { name: '多选引用代码 Tab 保留原文和反向选区',
     doc: '> ```md\n> 甲\n> 乙\n> ```', cursor: (d) => [at(d, '乙') + 1, at(d, '甲')], keys: ['Tab'],
-    expect: '> ```md\n>   甲\n>   乙\n> ```', expectHead: (d) => at(d, '甲') },
+    expect: '> ```md\n> 甲\n> 乙\n> ```', expectHead: (d) => at(d, '甲'), expectAnchor: (d) => at(d, '乙') + 1 },
   { name: '围栏标记行按 Tab 不改变结构',
     doc: '> ```md\n> 甲\n> ```', cursor: (d) => [d.length], keys: ['Tab', ['Tab', 8]],
     expect: '> ```md\n> 甲\n> ```', expectHead: (d) => d.length },
@@ -409,7 +412,8 @@ async function main() {
       }
       const caret = await headOf()
       const headOk = !s.expectHead || caret === s.expectHead(doc)
-      check(s.name, doc === s.expect && headOk,
+      const anchorOk = !s.expectAnchor || await evaluate(renderer, `${VIEW}.state.selection.main.anchor`) === s.expectAnchor(doc)
+      check(s.name, doc === s.expect && headOk && anchorOk,
         `得到 ${JSON.stringify(doc)} 光标 ${caret}，期望 ${JSON.stringify(s.expect)}${s.expectHead ? ` 光标 ${s.expectHead(doc)}` : ''}`)
     }
 
@@ -1159,7 +1163,21 @@ async function main() {
       JSON.stringify(leadingTab))
     await press(renderer, 'Escape')
     await press(renderer, 'Tab')
-    check('源码编辑区仍可用 Escape 后 Tab 转移焦点', !(await sourceState()).focused, JSON.stringify(await sourceState()))
+    const afterEscape = await sourceState()
+    check('按过 Escape 后 Tab 仍然编辑源码', afterEscape.value === '\t' + sourceDoc && afterEscape.focused, JSON.stringify(afterEscape))
+    const sourceTab = await evaluate(renderer, "document.querySelector('.tab-entry.active').dataset.tabId")
+    const activeTabId = () => evaluate(renderer, "document.querySelector('.tab-entry.active').dataset.tabId")
+    await evaluate(renderer, "document.querySelector('.tab-new-btn').click()")
+    for (let n = 0; n < 60 && await activeTabId() === sourceTab; n++) await sleep(50)
+    const switchedAway = await activeTabId() !== sourceTab
+    await evaluate(renderer, `document.querySelector('[data-tab-id="'+${JSON.stringify(sourceTab)}+'"]').click()`)
+    for (let n = 0; n < 60 && await activeTabId() !== sourceTab; n++) await sleep(50)
+    const restored = await sourceState()
+    check('切回源码标签时焦点恢复到文本框', switchedAway && restored.value === afterEscape.value && restored.focused, JSON.stringify(restored))
+    await evaluate(renderer, `${source}.setSelectionRange(0, 0)`)
+    await press(renderer, 'Tab')
+    const afterRestore = await sourceState()
+    check('切回源码标签后的第一个 Tab 写入原文', afterRestore.value === '\t\t' + sourceDoc && afterRestore.focused, JSON.stringify(afterRestore))
 
     reportChecks()
   } finally {

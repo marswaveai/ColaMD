@@ -9,7 +9,7 @@
 
 import { EditorView, keymap } from '@codemirror/view'
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
-import { getIndentUnit, indentUnit, syntaxTree } from '@codemirror/language'
+import { getIndentUnit, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 import { renderedLinePrefix } from './live-preview'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
@@ -29,6 +29,7 @@ import {
   frontmatterEnd,
   isActiveOrderedListLine,
   isBlankAfterQuote,
+  isEmptyListCode,
   isExcludedLine,
   parseEditableListLine,
   parseListLine,
@@ -628,49 +629,41 @@ function deleteNextLinePrefix(view: EditorView): boolean {
 }
 
 /** 代码语法树区分代码正文、真正的引用标记和列表缩进。 */
-function codeBodyAt(state: EditorState, code: SyntaxNode, line: Line): { from: number; missingPrefix: string } | null {
-  const first = state.doc.lineAt(code.from)
-  if (code.name === 'FencedCode' && first.number === line.number) return null
+function codeBodyStart(code: SyntaxNode, line: Line): number {
   for (let child = code.childAfter(line.from); child && child.from < line.to; child = child.nextSibling) {
-    if (child.name === 'CodeMark') return null
-    if (child.name === 'CodeText') return { from: Math.max(line.from, child.from), missingPrefix: '' }
+    if (child.name === 'CodeMark') break
+    if (child.name === 'CodeText') return Math.max(line.from, child.from)
   }
-  const prefix = continuationPrefix(state, first.from, code.from)
-  const missingPrefix = prefix.startsWith(line.text) ? prefix.slice(line.length) : ''
-  return { from: line.to, missingPrefix }
+  return line.to
 }
 
-function editCodeIndentation(view: EditorView, start: number, end: number, direction: 1 | -1): boolean {
+function handleCodeTab(view: EditorView, start: number, end: number, direction: 1 | -1): boolean {
   const { state } = view
   const { tree, fmEnd } = getTreeAndFm(state)
   const range = state.selection.main
-  const specs: { from: number; to?: number; insert: string }[] = []
+  const specs: { from: number; to: number; insert: string }[] = []
   let foundCode = false
   for (let n = start; n <= end; n++) {
     const line = state.doc.line(n)
     if (line.from <= fmEnd) continue
     const code = excludedBlockAt(tree, line.to, -1) ?? excludedBlockAt(tree, line.from, 1)
     if (code?.name !== 'FencedCode' && code?.name !== 'CodeBlock') continue
+    if (isEmptyListCode(state.doc, code)) continue
+    // 普通 Tab 在代码区保持原文和选区，也不交给默认的整行缩进。
+    if (direction === 1) return true
     foundCode = true
-    const body = codeBodyAt(state, code, line)
-    if (!body) continue
-    const { from, missingPrefix } = body
-    if (direction === 1) {
-      const pos = range.empty ? Math.max(from, range.head) : from
-      specs.push({ from: pos, insert: missingPrefix + (range.empty ? '\t' : state.facet(indentUnit)) })
-    } else {
-      const leading = /^[ \t]*/.exec(state.sliceDoc(from, line.to))![0]
-      const edit = adjustLeadEdit(leading, -getIndentUnit(state))
-      if (edit.removeChars === 0) continue
-      // 缩进到四列以内的同种围栏字符会被当成收尾标记。
-      const opener = code.name === 'FencedCode' && code.firstChild
-      if (opener && expandIndent(edit.replaceWith + leading.slice(edit.removeChars)) < 4) {
-        const fence = state.sliceDoc(opener.from, opener.to)
-        const text = state.sliceDoc(from + leading.length, line.to)
-        if (text.startsWith(fence) && /^(?:`+|~+)[ \t]*$/.test(text)) continue
-      }
-      specs.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
+    const from = codeBodyStart(code, line)
+    const leading = /^[ \t]*/.exec(state.sliceDoc(from, line.to))![0]
+    const edit = adjustLeadEdit(leading, -getIndentUnit(state))
+    if (edit.removeChars === 0) continue
+    // 缩进到四列以内的同种围栏字符会被当成收尾标记。
+    const opener = code.name === 'FencedCode' && code.firstChild
+    if (opener && expandIndent(edit.replaceWith + leading.slice(edit.removeChars)) < 4) {
+      const fence = state.sliceDoc(opener.from, opener.to)
+      const text = state.sliceDoc(from + leading.length, line.to)
+      if (text.startsWith(fence) && /^(?:`+|~+)[ \t]*$/.test(text)) continue
     }
+    specs.push({ from, to: from + edit.removeChars, insert: edit.replaceWith })
   }
   if (specs.length > 0) {
     const changes = state.changes(specs)
@@ -678,7 +671,7 @@ function editCodeIndentation(view: EditorView, start: number, end: number, direc
       changes,
       selection: EditorSelection.range(changes.mapPos(range.anchor, 1), changes.mapPos(range.head, 1)),
       scrollIntoView: true,
-      userEvent: direction === 1 ? 'input.indent' : 'delete.dedent',
+      userEvent: 'delete.dedent',
       annotations: preserveListNumbering.of(true),
     })
   }
@@ -703,13 +696,13 @@ function handleTab(view: EditorView, direction: 1 | -1): boolean {
   const endLine = state.doc.lineAt(endPos)
 
   if (startLine.number === endLine.number) {
-    if (editCodeIndentation(view, startLine.number, endLine.number, direction)) return true
+    if (handleCodeTab(view, startLine.number, endLine.number, direction)) return true
     if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
     return indentSingleLine(view, startLine.number, direction)
   }
 
   return indentMultiLineSelection(view, startLine.number, endLine.number, direction)
-    || editCodeIndentation(view, startLine.number, endLine.number, direction)
+    || handleCodeTab(view, startLine.number, endLine.number, direction)
 }
 
 /**

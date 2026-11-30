@@ -245,6 +245,14 @@ export function parseEditableListLine(tree: Tree, text: string, lineFrom: number
 
 const EXCLUDED_NODES = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'Table', 'CommentBlock'])
 
+/** 同行只有制表空白时，解析器可能把空列表项的正文识别成缩进代码。 */
+export function isEmptyListCode(doc: Text, code: SyntaxNode): boolean {
+  if (code.name !== 'CodeBlock' || code.parent?.name !== 'ListItem') return false
+  const line = doc.lineAt(code.from)
+  const mark = code.parent.getChild('ListMark')
+  return !!mark && mark.from >= line.from && code.to <= line.to && !doc.sliceString(code.from, code.to).trim()
+}
+
 export function excludedBlockAt(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
   if (pos > tree.length) return null
   for (let node: SyntaxNode | null = tree.resolve(pos, side); node; node = node.parent) {

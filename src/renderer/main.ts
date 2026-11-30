@@ -669,6 +669,7 @@ async function activateTab(id: string): Promise<void> {
       view.dispatch({ effects: target.scrollSnapshot })
     } else editorScroller().scrollTop = target.scrollTop
     renderTabBar()
+    if (sourceModeActive) sourceEl().focus({ preventScroll: true })
     if (changedOnDisk && target.dirty) raiseExternalConflict()
   } finally {
     switchingTab = false
