@@ -907,6 +907,30 @@ async function main() {
       (await docOf()) === '说明\n```\n2. a\n5. b\n```',
       JSON.stringify(await docOf()))
 
+    // 12b. 多行粘贴留在插入点所在的列表、引用和代码块里（走真实的 paste 事件）
+    for (const [name, doc, at, to, text, expected] of [
+      ['列表里的代码块', '- a\n\n  ```\n  x\n  ```', 14, 14, 'l1\n  l2\nl3', '- a\n\n  ```\n  xl1\n    l2\n  l3\n  ```'],
+      ['引用里的代码块', '> ```\n> x\n> ```', 9, 9, 'l1\nl2', '> ```\n> xl1\n> l2\n> ```'],
+      ['列表里引用的代码块', '- a\n\n  > ```\n  > x\n  > ```', 18, 18, 'l1\nl2', '- a\n\n  > ```\n  > xl1\n  > l2\n  > ```'],
+      ['引用里的多段', '> > a', 5, 5, 'p1\n\np2', '> > ap1\n> >\n> > p2'],
+      ['列表项里的多段', '- a\n- b', 3, 3, 'p1\n\np2', '- ap1\n\n  p2\n- b'],
+      ['引用里列表项的多段', '> - a', 5, 5, 'p1\n\np2', '> - ap1\n>\n>   p2'],
+      ['空列表项接替为同级项', '- a\n- ', 6, 6, '- x\n  - y', '- a\n- x\n  - y'],
+      ['列表项末尾粘列表接在后面', '- a\n- b', 3, 3, '- x\n- y', '- a\n- x\n- y\n- b'],
+      ['空引用行粘列表', '> a\n> ', 6, 6, '- x\n  - y', '> a\n> - x\n>   - y'],
+      ['跨行选区替换保留引用', '> 甲乙\n> 丙丁', 3, 8, 'X\nY', '> 甲X\n> Y丁'],
+      ['顶层正文照原样粘贴', '甲', 1, 1, 'x\n\ny', '甲x\n\ny'],
+      ['顶层代码块照原样粘贴', '```\nx\n```', 5, 5, 'l1\nl2', '```\nxl1\nl2\n```'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at, to)
+      await evaluate(renderer, `(() => { const d = new DataTransfer(); d.setData('text/plain', ${JSON.stringify(text)}); ${VIEW}.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`)
+      await sleep(60)
+      const pasted = await docOf()
+      await press(renderer, 'KeyZ', 4)
+      check('粘贴多行留在原容器：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
+    }
+
     // 13. 围栏代码块闭合行之后紧接粘贴/新建有序列表，正常参与重排
     await setDoc('```\ncode\n```')
     await setCursor(12)

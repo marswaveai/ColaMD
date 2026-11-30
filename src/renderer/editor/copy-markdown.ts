@@ -123,7 +123,7 @@ function afterMarker(state: EditorState, mark: SyntaxNode): number {
  * 去掉 `blocks`（由外到内）在这一行上的前缀，返回剩下的起点。
  * 引用、任务、标题的前缀是标记；列表项的续行没有标记，前缀是对齐到正文的缩进。
  */
-function bodyStart(state: EditorState, tree: Tree, from: number, blocks: readonly SyntaxNode[]): number {
+export function bodyStart(state: EditorState, tree: Tree, from: number, blocks: readonly SyntaxNode[]): number {
   const line = state.doc.lineAt(from)
   let pos = line.from
   blocks.forEach((block, index) => {
@@ -171,7 +171,7 @@ function fenceParts(state: EditorState, fence: SyntaxNode) {
 }
 
 /** 围栏开头那一行的容器前缀，换成续行与收尾围栏用的写法：列表标记换成等宽空格，`>` 照留。 */
-function continuationPrefix(state: EditorState, tree: Tree, from: number, to: number): string {
+export function continuationPrefix(state: EditorState, tree: Tree, from: number, to: number): string {
   let prefix = ''
   let pos = from
   tree.iterate({ from, to, enter: (node) => {
@@ -182,14 +182,19 @@ function continuationPrefix(state: EditorState, tree: Tree, from: number, to: nu
   return prefix + state.sliceDoc(pos, to)
 }
 
-/** 整段选区都在里面的块（由外到内），以及选区是不是整个在代码里。 */
+/**
+ * 整段选区都在里面的块（由外到内），以及选区是不是整个在代码里。
+ * 从引用或列表项的开头选到结尾（比如全选只有一个列表的文档）是选中了整个块，不算在它里面；
+ * 标题只有一行，从行首选到行尾仍只是选了标题的文字。
+ */
 function enclosingBlocks(tree: Tree, from: number, to: number): { enclosing: SyntaxNode[]; insideCode: boolean } {
   let common: SyntaxNode | null = tree.resolveInner(from, 1)
   while (common && !(common.from <= from && to <= common.to)) common = common.parent
   const enclosing: SyntaxNode[] = []
   let insideCode = false
   for (let node = common; node; node = node.parent) {
-    if (PREFIXED_BLOCKS.test(node.name)) enclosing.unshift(node)
+    const whole = from <= node.from && to >= node.to && !node.name.startsWith('ATXHeading')
+    if (PREFIXED_BLOCKS.test(node.name) && !whole) enclosing.unshift(node)
     if (node.name === 'FencedCode' || node.name === 'CodeBlock') insideCode = true
   }
   return { enclosing, insideCode }

@@ -10,6 +10,7 @@
 // 验收脚本直接消费那一半，所以保真的证明不需要真实浏览器。
 
 import { tableEditing } from './table-editing'
+import { containerPaste } from './paste-input'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
 import { perLineDrawSelection, tripleClickLineSelection } from './selection-layer'
@@ -107,6 +108,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     searchHighlightField,
     tableEditing,
     tripleClickLineSelection,
+    // 多行粘贴留在插入点所在的列表、引用和代码块里（见 paste-input.ts）
+    containerPaste,
     editableCompartment.of(EditorView.editable.of(options.editable ?? true)),
     // 只有请求完整字符串的调用方才需要展开文本树。
     EditorView.updateListener.of((update) => {
