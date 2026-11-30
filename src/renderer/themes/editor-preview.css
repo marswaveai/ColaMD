@@ -222,6 +222,14 @@
   background: var(--quote-bands-in-list), var(--blockquote-bg, transparent);
 }
 
+/* 只在列表里的引用，底色从引用竖线画起：竖线左边是列表的缩进，属于列表，不属于引用。 */
+.cm-content .cm-md-blockquote.cm-md-quote-only-in-list:not(.cm-md-table-row, .cm-md-table-delimiter)::before {
+  background:
+    var(--quote-bands-in-list),
+    linear-gradient(var(--blockquote-bg, transparent), var(--blockquote-bg, transparent))
+      var(--quote-list-inset) 0 / 100% 100% no-repeat;
+}
+
 /* ======= 列表 ======= */
 
 /* CM6 里没有 ul/ol/li 元素，整行就是一个 div，所以缩进与标记全靠行装饰。

@@ -318,11 +318,22 @@ function tableWrappers(state: EditorState, tables: TableRange[], previous?: Rang
   for (const node of tables) {
     const first = state.doc.lineAt(node.from).from
     const classes: string[] = []
+    const styles: string[] = []
     state.field(livePreviewField).between(first, first, (_from, _to, deco) => {
-      classes.push(...(deco.spec.class ?? '').split(' ').filter((name: string) => name.startsWith('cm-md-page-') || name === 'cm-md-blockquote' || /^cm-md-li(?:-\d+)?$/.test(name)))
+      const names: string[] = (deco.spec.class ?? '').split(' ')
+      const quote = names.includes('cm-md-blockquote')
+      const list = names.some(name => /^cm-md-li(?:-\d+)?$/.test(name))
+      classes.push(...(quote ? names : names.filter(name => name.startsWith('cm-md-page-') || /^cm-md-li(?:-\d+)?$/.test(name))))
+      // 列表缩进和引用竖线的位置写在行装饰的变量里，外框要一起带上，不然深层的表格退回第一层的缩进。
+      const style = deco.spec.attributes?.style
+      if ((quote || list) && style) styles.push(style)
     })
     // wrapper 按块起点归属；终点取末行起点，文末临时段落不属于表格。
-    wrappers.push(BlockWrapper.create({ tagName: 'div', attributes: { class: `cm-md-table-widget ${classes.join(' ')}`, 'data-table-id': String(node.id), role: 'table' } }).range(first, state.doc.lineAt(node.to).from))
+    const attributes = {
+      class: `cm-md-table-widget ${classes.join(' ')}`, 'data-table-id': String(node.id), role: 'table',
+      ...(styles.length ? { style: styles.join('; ') } : {}),
+    }
+    wrappers.push(BlockWrapper.create({ tagName: 'div', attributes }).range(first, state.doc.lineAt(node.to).from))
   }
   const next = BlockWrapper.set(wrappers, true)
   return previous && sameBlockWrappers(previous, next) ? previous : next

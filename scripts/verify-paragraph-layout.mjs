@@ -502,6 +502,99 @@ try {
       check(`${theme} 原文未改：${name}`, m.text, doc)
     }
   }
+
+  // 列表里的引用：竖线左边是列表缩进，不铺引用底色；竖线右边照常有底色，竖线从上到下不断。
+  // 外面再包一层引用时，整行本来就在外层引用里，左边该有底色。按屏幕像素取色。
+  const quoteFillCases = [
+    ['段落与空引用行', '- 一\n\n  > 参照\n  >\n  > 第二段', false],
+    ['代码块', '- 一\n\n  > 参照\n  >\n  > ```\n  > \tcode\n  > ```', false],
+    ['表格', '- 一\n\n  > 参照\n  >\n  > | a | b |\n  > |---|---|\n  > | 1 | 2 |', false],
+    ['二层列表里的两层引用', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > ```\n    > > c\n    > > ```', false],
+    ['二层列表里两层引用的表格', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > | a | b |\n    > > |---|---|\n    > > | 1 | 2 |', false],
+    ['引用里的列表里的引用', '> - 一\n>\n>   > 参照\n>   >\n>   > 第二段', true],
+  ]
+  const pixels = async () => {
+    const { data } = await send('Page.captureScreenshot', { format: 'png' })
+    await evaluate(`(async () => {
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode()
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0)
+      window.__px = (x, y) => [...g.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]
+    })()`)
+  }
+  const same = (a, b, tolerance = 3) => a.every((c, i) => Math.abs(c - b[i]) <= tolerance)
+  for (const theme of ['elegant', 'sepia', 'light', 'writer']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, body, outerQuote] of quoteFillCases) {
+      const doc = '外\n\n> 顶\n\n' + body
+      await reset(doc)
+      await sleep(100)
+      const rows = await evaluate(`(() => {
+        const lines = [...v.contentDOM.querySelectorAll(':scope > *')]
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const walk = document.createTreeWalker(ref, NodeFilter.SHOW_TEXT), range = document.createRange()
+        let textLeft = null
+        for (let n; (n = walk.nextNode());) { const i = n.textContent.indexOf('参'); if (i >= 0) { range.setStart(n, i); range.setEnd(n, i + 1); textLeft = range.getBoundingClientRect().left; break } }
+        const mid = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 }
+        const top = lines.find(el => el.textContent.includes('顶'))
+        const outer = lines.find(el => el.textContent === '外')
+        const start = lines.indexOf(ref)
+        return {
+          textLeft, refY: mid(ref),
+          page: [outer.getBoundingClientRect().right - 3, mid(outer)],
+          quote: [top.getBoundingClientRect().left + parseFloat(getComputedStyle(top).borderLeftWidth) + 6, mid(top)],
+          rows: lines.slice(start).filter(el => el.classList.contains('cm-md-blockquote') && el.getBoundingClientRect().height >= 4).flatMap(el => {
+            const r = el.getBoundingClientRect(), x = r.left + parseFloat(getComputedStyle(el).borderLeftWidth) + 3
+            const label = el.textContent.slice(0, 12) || '留白'
+            const ys = el.classList.contains('cm-md-table-widget') ? [...el.querySelectorAll('.cm-md-table-row')].map(mid) : [mid(el)]
+            return ys.map((y, i) => ({ label: ys.length > 1 ? label + ' 第' + (i + 1) + '行' : label, x, y }))
+          }),
+        }
+      })()`)
+      await pixels()
+      const at = (x, y) => evaluate(`__px(${x}, ${y})`)
+      const page = await at(...rows.page), quote = await at(...rows.quote)
+      // 从正文往左扫，第一处明显不同于底色的就是最内层竖线。
+      let barX = null, bar = null
+      for (let x = Math.round(rows.textLeft) - 1; x > rows.textLeft - 48; x--) {
+        const color = await at(x, rows.refY)
+        if (!same(color, quote, 20)) { barX = x - 1; bar = await at(barX, rows.refY); break }
+      }
+      check(`${theme} 找到引用竖线：${name}`, barX !== null)
+      check(`${theme} 引用行数：${name}`, rows.rows.length >= 2 || rows.rows.length)
+      for (const row of rows.rows) {
+        const left = await at(row.x, row.y), right = await at(rows.textLeft - 6, row.y), line = await at(barX, row.y)
+        check(`${theme} 竖线左边${outerQuote ? '是外层引用底色' : '不铺引用底色'}：${name} ${row.label}`, same(left, outerQuote ? quote : page) || JSON.stringify({ left, page, quote }))
+        check(`${theme} 竖线右边有引用底色：${name} ${row.label}`, same(right, quote) || JSON.stringify({ right, quote }))
+        check(`${theme} 竖线不断：${name} ${row.label}`, same(line, bar, 6) || JSON.stringify({ line, bar }))
+      }
+      check(`${theme} 原文未改：引用底色 ${name}`, await text(), doc)
+    }
+  }
+
+  // 表格外框带着所在列表和引用的缩进：任何层级下，表格都和同一位置的正文左对齐。
+  const tableIndentCases = [
+    ['一层列表', '- 一\n\n  参照\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |'],
+    ['二层列表', '- 一\n  - 二\n\n    参照\n\n    | a | b |\n    |---|---|\n    | 1 | 2 |'],
+    ['三层有序列表', '1. 一\n   - 二\n     10. 三\n\n         参照\n\n         | a | b |\n         |---|---|\n         | 1 | 2 |'],
+    ['二层列表里的引用', '- 一\n  - 二\n\n    > 参照\n    >\n    > | a | b |\n    > |---|---|\n    > | 1 | 2 |'],
+    ['引用里的二层列表', '> - 一\n>   - 二\n>\n>     参照\n>\n>     | a | b |\n>     |---|---|\n>     | 1 | 2 |'],
+  ]
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, doc] of tableIndentCases) {
+      await reset(doc)
+      const m = await evaluate(`(() => {
+        const lines = [...v.contentDOM.querySelectorAll(':scope > *')]
+        const contentLeft = el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).borderLeftWidth) + parseFloat(getComputedStyle(el).paddingLeft)
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const table = v.contentDOM.querySelector('.cm-md-table-widget:has(.cm-md-table-row)')
+        return { ref: contentLeft(ref), table: contentLeft(table), cell: table.querySelector('.cm-md-table-row').getBoundingClientRect().left }
+      })()`)
+      check(`${theme} 表格和同层正文左对齐：${name}`, Math.abs(m.ref - m.table) <= 1 || JSON.stringify(m))
+      check(`${theme} 原文未改：表格缩进 ${name}`, await text(), doc)
+    }
+  }
   await evaluate("document.body.className='theme-elegant'")
   for (let blanks = 0; blanks <= 3; blanks++) {
     const doc = '上文\n' + '\n'.repeat(blanks) + '### 标题\n\n下文'
