@@ -140,6 +140,8 @@ async function run(win, files) {
     check(`H${level} 系统剪贴板包含 Markdown 与标题 HTML`, () => {
       assert.equal(nativeText, doc.slice(0, to))
       assert.ok(nativeHTML.includes(`<h${level}>`), nativeHTML)
+      // 粘回 ColaMD 时靠这个标记认出是自己复制的，用 Markdown 原文
+      assert.ok(nativeHTML.includes('content="ColaMD"'), nativeHTML)
     })
     await ev(`v.dispatch({selection:{anchor:v.state.doc.length}});v.focus()`)
     await key('v', [mod])
@@ -257,6 +259,9 @@ async function run(win, files) {
     ['引用里的列表跨项', '> - ⟦甲\n> - 乙⟧', '- 甲\n- 乙', ['!<blockquote>', '<ul><li>甲</li><li>乙</li></ul>']],
     ['引用里的列表跨出', '> - ⟦甲\n> - 乙\n\n正文⟧', '> - 甲\n> - 乙\n\n正文', ['<blockquote><ul><li>甲</li><li>乙</li></ul></blockquote><p>正文</p>']],
     ['嵌套引用里', '> > ⟦内一\n> > 内二⟧', '内一\n内二'],
+    // 从块的开头选到结尾是选中了整个块（全选只有一个列表或引用的文档），标记要带上
+    ['整个引用从标记选起', '⟦> 甲\n> 乙⟧', '> 甲\n> 乙', ['<blockquote><p>甲</p><p>乙</p></blockquote>']],
+    ['整个列表项从标记选起', '⟦- 一\n\n  ```js\n  \ta\n  ```⟧', '- 一\n\n  ```js\n  \ta\n  ```', ['<ul><li><p>一</p><pre><code>\ta</code></pre></li></ul>']],
     ['引用里的标题跨块', '> ### ⟦引用标题\n> 正文⟧', '### 引用标题\n正文', ['!<blockquote>', '<h3>引用标题</h3><p>正文</p>']],
     // 代码块：在里面只给代码，跨出去补齐围栏
     ['代码块里多行', '```js\n⟦const a = 1\nconst b = 2⟧\n```', 'const a = 1\nconst b = 2', ['<pre><code>const a = 1\nconst b = 2</code></pre>']],
@@ -529,6 +534,35 @@ async function run(win, files) {
     assert.deepEqual(readFileSync(files.source), sourceBefore)
     assert.equal(statSync(files.source).mtimeMs, sourceMtime)
   })
+
+  // 别处复制来的富文本经系统剪贴板粘进来：换成 Markdown；粘贴为纯文本时只取文字。
+  const foreign = async (text, html) => {
+    await clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([text], { type: 'text/plain' }),
+      'text/html': new Blob([html], { type: 'text/html' }),
+    })])
+  }
+  for (const [name, doc, at, text, html, expected] of [
+    ['网页富文本换成 Markdown', '', 0, '粗 链', '<p><b>粗</b> <a href="https://example.com">链</a></p>', '**粗** [链](https://example.com)'],
+    ['网页列表粘进引用', '> 引用\n> ', 7, '一\n二', '<ul><li>一</li><li><i>二</i></li></ul>', '> 引用\n> - 一\n> - *二*'],
+    ['代码块里只粘纯文本', '```\nx\n```', 5, 'a\nb', '<p><b>a</b></p><p>b</p>', '```\nxa\nb\n```'],
+  ]) {
+    await reset(doc, at, at)
+    await foreign(text, html)
+    win.webContents.paste()
+    await delay(80)
+    const pasted = await ev('v.state.doc.toString()')
+    check(`系统剪贴板粘贴：${name}`, () => assert.equal(pasted, expected))
+    await key('z', [mod])
+    const undone = await ev('v.state.doc.toString()')
+    check(`系统剪贴板粘贴可一步撤销：${name}`, () => assert.equal(undone, doc))
+  }
+  await reset('', 0, 0)
+  await foreign('粗 链', '<p><b>粗</b> <a href="https://example.com">链</a></p>')
+  win.webContents.pasteAndMatchStyle()
+  await delay(80)
+  const plainPasted = await ev('v.state.doc.toString()')
+  check('粘贴为纯文本只取文字', () => assert.equal(plainPasted, '粗 链'))
 
   // 源码模式直接复制所选字节，不根据渲染标题扩展。
   await ev(`document.getElementById('source-toggle-btn').click();const ta=document.getElementById('source-editor');ta.value='### 源码标题\\n\\n正文';ta.focus();ta.setSelectionRange(4,ta.value.length)`)

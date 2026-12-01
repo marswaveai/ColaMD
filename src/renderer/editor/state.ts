@@ -9,7 +9,7 @@
 // 装饰层（live-preview）不在这里，它是画的事；它只画不写，装不装都不影响字节。
 
 import { EditorState, Compartment, type Extension } from '@codemirror/state'
-import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands'
+import { history, historyKeymap, defaultKeymap, indentLess, insertTab } from '@codemirror/commands'
 import { commonmarkLanguage, markdown } from '@codemirror/lang-markdown'
 import type { MarkdownParser } from '@lezer/markdown'
 import { languages } from '@codemirror/language-data'
@@ -84,7 +84,9 @@ export function stateExtensions(): Extension {
     keymap.of([
       ...defaultKeymap.filter(binding => binding.key !== 'Mod-/'),
       ...historyKeymap,
-      indentWithTab,
+      // 结构化的 Tab 在 list-input 里处理；落到这里时光标处写制表符，有选区才按行缩进。
+      // 不用 indentWithTab：它对空选区也整行缩进，代码行尾按 Tab 会把整行推走。
+      { key: 'Tab', run: insertTab, shift: indentLess },
     ]),
   ]
 }

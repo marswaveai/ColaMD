@@ -10,14 +10,13 @@
 // 验收脚本直接消费那一半，所以保真的证明不需要真实浏览器。
 
 import { tableEditing } from './table-editing'
-import { Compartment, EditorState, RangeSet } from '@codemirror/state'
-import { EditorView, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor, Decoration } from '@codemirror/view'
-import { syntaxTree } from '@codemirror/language'
+import { containerPaste } from './paste-input'
+import { Compartment, EditorState } from '@codemirror/state'
+import { EditorView, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
 import { undo, redo } from '@codemirror/commands'
 import { paragraphLayout } from './paragraph-layout'
 import { livePreview, setEditorFocus, setMeasureHost } from './live-preview'
 import { listInput } from './list-input'
-import { QUOTE_PREFIX_RE, frontmatterEnd, isActiveOrderedListLine, parseListLine } from './list-model'
 import { codeBlockSelectAll } from './code-select'
 import { searchHighlightField } from './search-highlight'
 import { stateExtensions, editableCompartment, bodyStart } from './state'
@@ -60,70 +59,6 @@ let handle: EditorHandle | null = null
 export function getEditorHandle(): EditorHandle | null {
   return handle
 }
-
-/**
- * 列表前缀与任务复选框的原子区间：
- *   1. 任务项的 `[ ]` / `[x]` 换成 checkbox widget，声明为原子区间让左右键一次跨过（#164）；
- *   2. 渲染模式下有序列表项的前缀（前导空格 + `1.` + 空格）同样声明为原子区间，
- *      避免光标停在 `1` 与 `.` 之间误把 `1.` 敲成 `10.` 触发整表跳号。
- */
-const listPrefixAtomicRanges = EditorView.atomicRanges.of((view) => {
-  const doc = view.state.doc
-  const tree = syntaxTree(view.state)
-  const fmEnd = frontmatterEnd(doc)
-  const ranges: { from: number; to: number }[] = []
-
-  // 1. 有序列表行（只守护真有序项或刚敲完的空 `1. `，不锁普通折行里的 `2026. 敬请期待`）
-  const seenLines = new Set<number>()
-  for (const vp of view.visibleRanges) {
-    const startLine = doc.lineAt(vp.from).number
-    const endLine = doc.lineAt(vp.to).number
-    for (let ln = startLine; ln <= endLine; ln++) {
-      if (seenLines.has(ln)) continue
-      seenLines.add(ln)
-      const parsed = isActiveOrderedListLine(doc, tree, ln, fmEnd)
-      if (!parsed) continue
-      const line = doc.line(ln)
-      const from = line.from + parsed.quoteLen
-      const to = line.from + parsed.contentOffset
-      if (to > from) ranges.push({ from, to })
-    }
-  }
-
-  // 2. 无序任务项复选框（只扫可见视口，避免大文档全树遍历；有序任务项已被上面整段覆盖）
-  for (const vp of view.visibleRanges) {
-    tree.iterate({
-      from: vp.from,
-      to: vp.to,
-      enter: (node) => {
-        if (node.name !== 'TaskMarker') return
-        const line = doc.lineAt(node.from)
-        const parsed = parseListLine(line.text)
-        if (!parsed || parsed.kind === 'ordered') return
-        const prefix = doc.sliceString(line.from, node.from)
-        const quoteLen = QUOTE_PREFIX_RE.exec(prefix)?.[0].length ?? 0
-        const listPart = prefix.slice(quoteLen)
-        const from = /^[ \t]*(?:[-*+]|\d+[.)]) +$/.test(listPart) ? line.from + quoteLen : node.from
-        const trailing = doc.sliceString(node.to, Math.min(node.to + 1, line.to)) === ' ' ? node.to + 1 : node.to
-        if (trailing > from) ranges.push({ from, to: trailing })
-      },
-    })
-  }
-
-  ranges.sort((a, b) => a.from - b.from || a.to - b.to)
-  const merged: { from: number; to: number }[] = []
-  for (const r of ranges) {
-    const last = merged[merged.length - 1]
-    if (last && r.from <= last.to) {
-      if (r.to > last.to) last.to = r.to
-    } else {
-      merged.push({ ...r })
-    }
-  }
-  return RangeSet.of(merged.map((r) => ATOMIC_MARK.range(r.from, r.to)), true)
-})
-
-const ATOMIC_MARK = Decoration.replace({})
 
 export function createEditorCore(parent: HTMLElement, options: EditorOptions = {}): EditorHandle {
   const changeListener = options.onChange
@@ -168,9 +103,9 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 检索高亮。面板靠 effect 改它，而 effect 得有 StateField 接住；
     // 不装这一条，检索面板会以为高亮画上了，实际什么也没发生。
     searchHighlightField,
-    // 列表前缀与任务复选框原子区间：一次跨过 `[ ] ` 与有序列表的 `1. ` 前缀。
-    listPrefixAtomicRanges,
     tableEditing,
+    // 多行粘贴留在插入点所在的列表、引用和代码块里（见 paste-input.ts）
+    containerPaste,
     editableCompartment.of(EditorView.editable.of(options.editable ?? true)),
     // 文档变化的唯一出口：把新文本交给外壳
     EditorView.updateListener.of((update) => {

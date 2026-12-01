@@ -86,7 +86,7 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
     } else if (node.type === 'break' || (node.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? ''))) {
       runs.push(new TextRun({ break: 1, ...style }))
     } else if (node.type === 'inlineCode') {
-      runs.push(new TextRun({ text: node.value ?? '', font: CODE_FONT, size: CODE_SIZE, shading: { fill: 'F1F3F5' }, noProof: true }))
+      runs.push(new TextRun({ ...style, text: node.value ?? '', font: CODE_FONT, size: CODE_SIZE, shading: { fill: 'F1F3F5' }, noProof: true }))
     } else if (node.type === 'strong') {
       runs.push(...inlineRuns(node.children, { ...style, bold: true }))
     } else if (node.type === 'emphasis') {
@@ -96,7 +96,7 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
     } else if (node.type === 'link' && node.url) {
       runs.push(new ExternalHyperlink({ link: node.url, children: inlineRuns(node.children, style) }))
     } else if (node.type === 'image') {
-      runs.push(new TextRun({ text: node.alt ? `[${node.alt}]` : '[image]', italics: true }))
+      runs.push(new TextRun({ ...style, text: node.alt ? `[${node.alt}]` : '[image]', italics: true }))
     } else {
       runs.push(...inlineRuns(node.children, style))
     }
@@ -139,9 +139,11 @@ function imageParagraph(node: MarkdownNode, sourcePath: string | null, images: R
 function tableForNode(node: MarkdownNode): Table {
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: (node.children ?? []).map((row) => new TableRow({
+    // 首行是表头：加粗，并标成 Word 的标题行，长表跨页时每页重复。
+    rows: (node.children ?? []).map((row, index) => new TableRow({
+      tableHeader: index === 0,
       children: Array.from({ length: node.children?.[0]?.children?.length ?? 0 }, (_, column) => new TableCell({
-        children: [new Paragraph({ children: inlineRuns(row.children?.[column]?.children) })],
+        children: [new Paragraph({ children: inlineRuns(row.children?.[column]?.children, index === 0 ? { bold: true } : {}) })],
       })),
     })),
   })
