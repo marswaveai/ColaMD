@@ -13,7 +13,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, waitForDebugPort } from './verify-workdir.mjs'
 import './verify-live-preview.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -104,13 +104,13 @@ async function main() {
   const source = join(WORK, 'big.md')
   writeFileSync(source, fixture(), 'utf8')
 
-  const port = 9960 + Math.floor(Math.random() * 30)
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source, `--user-data-dir=${udd}`,
-    `--remote-debugging-port=${port}`
+    '--remote-debugging-port=0'
   ], { cwd: APP, stdio: 'ignore', detached: true })
 
   let failures = 0
   try {
+    const port = await waitForDebugPort(udd, child)
     const page = await waitTarget(port, (t) => t.type === 'page' && /index\.html/.test(t.url))
     const renderer = await connect(page.webSocketDebuggerUrl)
     await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true })

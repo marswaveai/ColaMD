@@ -1,59 +1,62 @@
-// 验收脚本的工作目录：**每个脚本固定一个路径，跑完自己擦掉**。
-//
-// 以前每次运行都新开 `colamd-verify-xxx-<时间戳>`，连跑几轮下来 Caches 里躺了十几个
-// profile、两百多兆（2026-10-06 用户问「真的有必要开这么多 profile 吗」）。用户是在
-// 自己机器上干活的，测试不该在任何地方留下残渣：同一个脚本复用同一个目录，开跑前先擦
-// 干净（上一次被强杀留下的也在这一步清掉），退出时再擦一次。
-//
-// profile 不能所有脚本共用一份：localStorage 里存着主题、列宽这些偏好，串起来会让
-// 「换个脚本跑就换了初始状态」的假红。所以是每个脚本一份，而不是全仓一份。
-import { mkdirSync, rmSync } from 'node:fs'
+// 每轮验收拥有独立的 profile。退出时只清理本轮，顺带回收同名脚本已退出的旧轮次。
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as pause } from 'node:timers/promises'
 
 const ROOT = join(homedir(), 'Library', 'Caches', 'colamd-verify')
 
-function wipe(path) {
-  try {
-    rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 })
-    // 连根目录也一起收掉：跑完一轮，Caches 里一点痕迹都不该留下
-    if (path !== ROOT) rmSync(ROOT, { recursive: false, force: true })
-  } catch {
-    // 删不掉不致命：下次开跑第一步还是擦它
+export function stopVerifyApp(profile) {
+  // 用独立 profile 标识测试窗口，匹配目录本身或其子目录。
+  const path = profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const marker = `(^|[[:space:]])--user-data-dir=${path}(/|[[:space:]]|$)`
+  for (const signal of ['-TERM', '-KILL']) {
+    spawnSync('pkill', [signal, '-f', '--', marker], { stdio: 'ignore' })
   }
 }
 
-/**
- * 按标记（profile 路径）结束测试用的 Electron，先 SIGTERM 再 SIGKILL。
- *
- * 为什么要按路径杀而不是 `process.kill(-child.pid)`：脚本自己被强杀（timeout、
- * Ctrl-C、我手滑）时那个 finally 根本不会跑到，窗口虽然是离屏的，进程照样挂在
- * 机器上。2026-10-06 用户看见「还开着七个 app」，清出来 42 个进程，最早的是当天早上
- * 的探针。杀完再确认一次，所以这里连 SIGKILL 都要来一遍。
- */
-export function stopVerifyApp(marker = ROOT) {
-  for (const signal of ['-TERM', '-KILL']) {
-    spawnSync('pkill', [signal, '-f', marker], { stdio: 'ignore' })
-  }
+function wipe(dir) {
+  stopVerifyApp(dir)
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 })
 }
 
 export function verifyWorkdir(name) {
-  const dir = join(ROOT, name)
-  // 只擦自己名下这一格，别碰 Caches 里别人的东西
-  if (!dir.startsWith(`${ROOT}/`)) throw new Error(`工作目录必须落在 ${ROOT} 下：${dir}`)
-  // 上一轮要是被强杀了，先把它的进程收掉，再擦目录：不然进程还占着文件
-  stopVerifyApp(ROOT)
-  wipe(dir)
-  mkdirSync(dir, { recursive: true })
-  process.on('exit', () => wipe(dir))
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, () => {
-      wipe(dir)
-      process.exit(1)
-    })
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`无效的验收名称：${name}`)
+  mkdirSync(ROOT, { recursive: true })
+  const prefix = `${name}-`
+  for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
+    const owner = /^(\d+)-[\w]{6}$/.exec(entry.name.slice(prefix.length))
+    if (!owner) continue
+    try {
+      process.kill(Number(owner[1]), 0)
+    } catch (error) {
+      if (error.code === 'ESRCH') wipe(join(ROOT, entry.name))
+    }
   }
-  // 主 profile 叫 udd-main 而不是 udd：按标记杀进程是子串匹配，`udd` 会连
-  // `udd-cheatsheet` 一起命中。verify:features 同时开两扇窗口，那样会误杀。
+  const dir = mkdtempSync(join(ROOT, `${prefix}${process.pid}-`))
+  process.once('exit', () => wipe(dir))
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => process.exit(1))
+  }
   return { dir, udd: join(dir, 'udd-main') }
+}
+
+// 调试监听器自己绑定端口 0。读取已绑定的地址，避免在两次 bind 中间释放端口。
+export async function waitForDebugPort(profile, child, kind = 'renderer') {
+  const file = join(profile, kind === 'main' ? 'InspectorPort' : 'DevToolsActivePort')
+  const deadline = Date.now() + 30000
+  while (Date.now() < deadline) {
+    const portText = await readFile(file, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return ''
+    })
+    const port = Number(portText.split('\n', 1)[0])
+    if (Number.isInteger(port) && port > 0 && port <= 65535) return port
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Electron 在调试端口就绪前退出：${child.exitCode ?? child.signalCode}`)
+    await pause(50)
+  }
+  throw new Error(`等不到 Electron 调试端口：${file}`)
 }

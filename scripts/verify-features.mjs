@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
+import { stopVerifyApp, verifyWorkdir, waitForDebugPort } from './verify-workdir.mjs'
 
 const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 assertBuildFresh()
@@ -936,12 +936,12 @@ async function checkCodeCursor(renderer) {
 /** 语法速查：单独开一次窗口量一遍（它和夹具不是同一份文档）。 */
 async function checkCheatsheet() {
   const source = join(APP, 'resources', 'templates', 'cheatsheet.md')
-  const port = 9990 + Math.floor(Math.random() * 9)
   const child = spawn('npx', ['electron', launcher, source, `--user-data-dir=${join(WORK, 'udd-cheatsheet')}`,
-    `--remote-debugging-port=${port}`
+    '--remote-debugging-port=0'
   ], { cwd: APP, stdio: 'ignore', detached: true })
 
   try {
+    const port = await waitForDebugPort(join(WORK, 'udd-cheatsheet'), child)
     const page = await waitTarget(port, (t) => t.type === 'page' && /index\.html/.test(t.url))
     const renderer = await connect(page.webSocketDebuggerUrl)
     await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -1215,12 +1215,12 @@ async function checkListTableExport(renderer) {
 async function checkTyping() {
   const source = join(WORK, 'typing.md')
   writeFileSync(source, '')
-  const port = 9995 + Math.floor(Math.random() * 4)
   const child = spawn('npx', ['electron', 'scripts/offscreen-window.cjs', source,
-    `--user-data-dir=${join(WORK, 'udd-typing')}`, `--remote-debugging-port=${port}`
+    `--user-data-dir=${join(WORK, 'udd-typing')}`, '--remote-debugging-port=0'
   ], { cwd: APP, stdio: 'ignore', detached: true })
 
   try {
+    const port = await waitForDebugPort(join(WORK, 'udd-typing'), child)
     const page = await waitTarget(port, (t) => t.type === 'page' && /index\.html/.test(t.url))
     const renderer = await connect(page.webSocketDebuggerUrl)
     await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -1418,13 +1418,13 @@ function main() {
     writeFileSync(source, fixture(), 'utf8')
     writeFileSync(join(WORK, 'pixel.png'), PIXEL_PNG)
 
-    const port = 9960 + Math.floor(Math.random() * 30)
     const child = spawn('npx', ['electron', launcher, source, `--user-data-dir=${udd}`,
-      `--remote-debugging-port=${port}`
+      '--remote-debugging-port=0'
     ], { cwd: APP, stdio: 'ignore', detached: true })
 
     let fullChecksComplete = false
     try {
+      const port = await waitForDebugPort(udd, child)
       const page = await waitTarget(port, (t) => t.type === 'page' && /index\.html/.test(t.url))
       const renderer = await connect(page.webSocketDebuggerUrl)
       // CodeMirror 只为**视口内**的行建 DOM。夹具比一屏长，视口不高的话下半段根本不在

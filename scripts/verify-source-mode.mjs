@@ -43,15 +43,14 @@ const scenarios = [
 if (args.includes('--fixture-only')) { console.log(JSON.stringify({ fixtureFile, bytes: Buffer.byteLength(fixture), scenarios }, null, 2)); process.exit(0) }
 
 await import(pathToFileURL(join(root, 'scripts/build-freshness.mjs')).href).then(m => m.assertBuildFresh())
-const { verifyWorkdir, stopVerifyApp } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
+const { verifyWorkdir, stopVerifyApp, waitForDebugPort } = await import(pathToFileURL(join(root, 'scripts/verify-workdir.mjs')).href)
 const require = createRequire(join(root, 'package.json'))
 const { dir: runtime, udd } = verifyWorkdir('source-mode')
 const file = join(runtime, 'fixture.md')
 writeFileSync(file, fixture)
 const originalMtime = statSync(file).mtimeMs
-const port = 20600 + Math.floor(Math.random() * 200)
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
-const child = spawn(require('electron'), ['scripts/offscreen-window.cjs', file, '--user-data-dir=' + udd, '--remote-debugging-port=' + port,
+const child = spawn(require('electron'), ['scripts/offscreen-window.cjs', file, '--user-data-dir=' + udd, '--remote-debugging-port=0',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
   { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
 let launchOutput = '', ws, exitCode = 1
@@ -62,6 +61,7 @@ const check = (name, ok, detail) => { results.push({ name, passed: !!ok, detail 
 const transcript = { root, label, fixtureFile, fixtureBytes: Buffer.byteLength(fixture), results, failures, errors, cases: [] }
 
 try {
+  const port = await waitForDebugPort(udd, child)
   let page
   for (let i = 0; i < 180 && !page; i++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page') } catch {}
@@ -406,7 +406,8 @@ try {
     const [rect] = viewportProbe.sourceCarets([${h2Offset}])
     // 等大纲点击锁释放再触发手动滚动
     await new Promise(r => setTimeout(r, 1700))
-    ta.scrollTop = Math.max(0, rect.top - 10)
+    // sourceCarets 给的是视口坐标；点大纲后文本框已经滚过，要换算成内容里的位置再滚。
+    ta.scrollTop = Math.max(0, ta.scrollTop + rect.top - ta.getBoundingClientRect().top - ta.clientTop - 10)
     ta.dispatchEvent(new Event('scroll'))
     for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame)
     const btns = [...document.querySelectorAll('#outline-list button')]
