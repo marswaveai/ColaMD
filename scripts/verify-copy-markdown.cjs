@@ -411,11 +411,13 @@ async function run(win, files) {
   }
 
   // 粘回 ColaMD：系统剪贴板、粘贴、撤销、重做走一遍
-  for (const [name, src, expected] of [
+  for (const [name, src, expected, inserted = expected] of [
     ['高亮', '正文 ==⟦高亮⟧== 结尾', '==高亮=='],
     ['加粗标题开头', '## **⟦加粗**标题⟧\n\n', '**加粗**标题'],
     ['列表', '- ⟦苹果\n- 香蕉⟧\n\n', '- 苹果\n- 香蕉'],
-    ['代码跨出', '```js\nconst ⟦a\n```\n\n正文⟧', '```js\na\n```\n\n正文'],
+    // 粘在正文行尾时第一条标记不在行首，第二条成了开头，必须就地闭合才能保住后文。
+    ['代码跨出粘到行尾', '```js\nconst ⟦a\n```\n\n正文⟧', '```js\na\n```\n\n正文', '```js\na\n```\n```\n\n正文'],
+    ['代码跨出粘到空行', '```js\nconst ⟦a\n```\n\n正文⟧\n\n', '```js\na\n```\n\n正文'],
   ]) {
     const { doc, from, to } = pick(src)
     await reset(doc, from, to)
@@ -425,7 +427,7 @@ async function run(win, files) {
     await ev(`v.dispatch({selection:{anchor:v.state.doc.length}});v.focus()`)
     await key('v', [mod])
     const pasted = await ev('v.state.doc.toString()')
-    check(`${name} 粘贴`, () => assert.equal(pasted, doc + expected))
+    check(`${name} 粘贴`, () => assert.equal(pasted, doc + inserted))
     await key('z', [mod])
     const undone = await ev('v.state.doc.toString()')
     check(`${name} 撤销还原原文`, () => assert.equal(undone, doc))

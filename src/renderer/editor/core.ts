@@ -16,6 +16,7 @@ import { EditorView, dropCursor, highlightSpecialChars, rectangularSelection, cr
 import { perLineDrawSelection, tripleClickLineSelection } from './selection-layer'
 import { undo, redo } from '@codemirror/commands'
 import { paragraphLayout } from './paragraph-layout'
+import { codeFence, restoreFenceCursor } from './code-fence'
 import { livePreview, setEditorFocus, setMeasureHost } from './live-preview'
 import { listInput } from './list-input'
 import { codeBlockSelectAll } from './code-select'
@@ -86,6 +87,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 「没改过的字节不许变」这条纪律。
     livePreview,
     paragraphLayout,
+    // 代码块的收尾围栏渲染时收起，光标不停进去（见 code-fence.ts）
+    codeFence,
     // 焦点变化要重算装饰：只有**正在编辑**的那一行才显示源码（见 live-preview 的 setEditorFocus）。
     // 用 DOM 事件而不是 EditorView.focusChangeEffect，是因为后者在创建时就已带焦点的编辑器上
     // 不会触发；下面创建完 view 之后补了一次初始值。
@@ -122,6 +125,9 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
   const view = new EditorView({
     state: EditorState.create({ doc: options.doc ?? '', extensions: extension }),
     parent,
+    dispatchTransactions(transactions, view) {
+      view.update(transactions.length === 1 ? [restoreFenceCursor(transactions[0])] : transactions)
+    },
   })
   // 异步画完的图会改块高，widget 拿不到 view，由这里记一份（见 live-preview 的 remeasureAfterDraw）
   setMeasureHost(view)
@@ -134,13 +140,19 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     getText: () => view.state.doc.toString(),
 
     setText(text: string, clearHistory = false): void {
-      if (view.state.doc.toString() === text) return
+      const before = view.state.doc.toString()
+      if (before === text) return
       // 换文件时必须把撤销栈清掉，否则撤销会跨文档串味。光标也要落到正文开头：
       // 属性区是收起来的，停在它里面敲出来的字会看不见（见 state.ts 的 bodyStart）。
-      const next = clearHistory
-        ? EditorState.create({ doc: text, selection: { anchor: bodyStart(text) }, extensions: extension })
-        : view.state.update({ changes: { from: 0, to: view.state.doc.length, insert: text } }).state
-      view.setState(next)
+      if (clearHistory) {
+        view.setState(EditorState.create({ doc: text, selection: { anchor: bodyStart(text) }, extensions: extension }))
+        return
+      }
+      // 从源码模式带回的编辑要保留未改的前后文，才能识别原有围栏的归属。
+      let from = 0, to = before.length, end = text.length
+      while (from < to && from < end && before[from] === text[from]) from++
+      while (to > from && end > from && before[to - 1] === text[end - 1]) { to--; end-- }
+      view.setState(view.state.update({ changes: { from, to, insert: text.slice(from, end) } }).state)
     },
 
     appendText(text: string): void {
