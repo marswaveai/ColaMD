@@ -1,6 +1,6 @@
 // 段落分隔只参与排版，不改源码。真正的空段落仍有正常行高。
 // 跨行替换必须由 StateField 提供；光标同时把这些区间当作原子，避免盲打。
-import { EditorSelection, EditorState, Prec, StateField, Transaction, type ChangeDesc, type Extension, type Range } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec, StateField, Transaction, type ChangeDesc, type Extension, type Range, type SelectionRange } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
@@ -22,9 +22,12 @@ interface Layout {
   blocks: Block[]
   protected: { from: number; to: number }[]
   cursorRanges: { from: number; to: number }[]
+  // 容器内部单块排版时，这一块自己的范围（顶层块在 blocks 里）。
+  own?: Block
 }
 
 class Separator extends WidgetType {
+  eq(other: WidgetType): boolean { return other instanceof Separator }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
     span.className = 'cm-md-paragraph-separator'
@@ -36,15 +39,23 @@ const separatorWidget = new Separator()
 
 // 复杂块有自己的内边距和 widget，不能用通用行 padding 覆盖。
 class BlockSpace extends WidgetType {
-  constructor(readonly heading: number) { super() }
-  eq(other: BlockSpace): boolean { return other.heading === this.heading }
+  constructor(readonly heading: number, readonly quoted = false) { super() }
+  eq(other: BlockSpace): boolean { return other.heading === this.heading && other.quoted === this.quoted }
   toDOM(): HTMLElement {
     const space = document.createElement('div')
+    // 引用里的留白带着引用竖线和底色，否则竖线在块之间断开。
     space.className = 'cm-md-block-space' + (this.heading ? ` cm-md-after-heading${this.heading}` : '')
+      + (this.quoted ? ' cm-md-blockquote' : '')
     space.setAttribute('aria-hidden', 'true')
     return space
   }
 }
+
+/** 内部可以再分块的容器，以及它们里面不算块的标记节点。 */
+const CONTAINERS = new Set(['Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
+const CONTAINER_MARKS = new Set(['QuoteMark', 'ListMark'])
+/** 自带底色或外框的块：留白画成单独的块，不能用行内边距挤进它们的第一行。 */
+const SPACED_BLOCKS = new Set(['Table', 'FencedCode', 'CodeBlock', 'HTMLBlock'])
 
 interface Protection {
   text: string
@@ -118,38 +129,138 @@ function hasBlockWrapper(state: EditorState, pos: number): boolean {
   })
 }
 
+/** 增量更新时单独排容器里的一块：nodes 只有这一块，previous 是同一容器里的上一块。 */
+interface Scope {
+  container: SyntaxNode
+  quoted: boolean
+  leading: boolean
+  // 引用末尾的空 `>` 行，此时 nodes 为空。
+  close?: boolean
+}
+
 interface LayoutOptions {
   nodes?: SyntaxNode[]
   previous?: Block | null
   tail?: boolean
   protection?: Protection
   empty?: boolean
+  // 不展开容器内部：增量更新把容器里的块拆成各自的部分。
+  flat?: boolean
+  scope?: Scope
 }
 
 function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
-  const { nodes, tail = true, protection: protectedRanges = protection(state), empty = true } = options
+  const { nodes, tail = true, protection: protectedRanges = protection(state), empty = true, flat = false, scope } = options
   let previous = options.previous ?? null
   const { front, math } = protectedRanges
   const decorations: { from: number; to: number; value: Decoration }[] = []
   const gaps: Gap[] = []
-  const separator = (fromLine: number, toLine: number): void => {
+  /**
+   * 隐藏 fromLine 与 toLine 之间的分隔空行。留下来看得见的空行是可输入的空段：
+   * 按它打字后会成为的正文段来排（同样的段距，紧跟标题时用标题后的段距），打字前后不跳。
+   * after 为空表示文首、引用开头这类空段打字后成为首段的地方，不加段距；tail 表示 toLine 自己也是空段（文末、引用末尾）。
+   */
+  const separator = (fromLine: number, toLine: number, after?: { heading: number; tail?: boolean }): void => {
     // 每组换行保留最后一个来断行。空段落落在两组之间，输入后左右各有完整分隔。
     // 不能把所有隐藏字符集中放前面，否则在空段打字会得到三行换行 + 一行换行。
     let line = fromLine
+    let first = true
+    const empty = (number: number): void => {
+      if (!after) return
+      const at = state.doc.line(number).from
+      const heading = first && after.heading ? ` cm-md-after-heading${after.heading}` : ''
+      decorations.push({ from: at, to: at, value: Decoration.line({ class: 'cm-md-flow-paragraph' + heading }) })
+      first = false
+    }
     while (line < toLine) {
       const remaining = toLine - line
-      const width = remaining === 1 ? 1 : remaining % 2 === 1 && line === fromLine ? 3 : 2
+      // Enter 留下带容器缩进的空段。它后面即使紧接列表项，也得保留本行。
+      const editingBlank = remaining === 3 && line === fromLine
+        && /[ \t]$/.test(state.doc.line(line + 2).text) && blankText(state.doc.line(line + 2).text)
+      const width = remaining === 1 ? 1 : remaining % 2 === 1 && line === fromLine && !editingBlank ? 3 : 2
       const from = state.doc.line(line).to
       const to = state.doc.line(line + width - 1).to
+      line += width
       if (to > from) {
-        gaps.push({ from, to, right: to + 1 })
+        // 空段那一行的 `>`、缩进也藏在分隔里：光标停在它们后面，退格就是撤掉这个空段。
+        const next = line < toLine || (after?.tail && line === toLine) ? state.doc.line(line) : null
+        gaps.push({ from, to, right: to + 1 + (next ? /^[ \t>]*/.exec(next.text)![0].length : 0) })
         decorations.push({ from, to, value: Decoration.replace({ widget: separatorWidget }) })
       }
-      line += width
+      if (line < toLine) empty(line)
     }
+    if (after?.tail && toLine > fromLine) empty(toLine)
+  }
+  // 引用、列表内部的块之间和顶层一样只靠排版分隔：空行（引用里是只剩 `>` 的行）不再画成
+  // 一整行可点的空行。紧挨着的块（紧凑列表、段落接子列表）不加间距，和源码的松紧一致。
+  const step = (container: SyntaxNode, quoted: boolean, child: SyntaxNode, last: Block | null, leading: boolean): Block => {
+    const inQuote = quoted || container.name === 'Blockquote'
+    const block = layoutBlock(state, child)
+    const first = state.doc.lineAt(block.from).number
+    // 引用开头的空 `>` 行和文首空行一样：两两收起，留一行可输入的空段。
+    if (leading && container.name === 'Blockquote') {
+      const start = state.doc.lineAt(container.from)
+      if (first > start.number && /^(?:[ \t>]*\n)*$/.test(state.doc.sliceString(start.from, block.from))) {
+        separator(start.number, first)
+        reach(first)
+      }
+    }
+    const end = last ? state.doc.lineAt(last.to).number : 0
+    if (last && first - end > 1 && /^\n(?:[ \t>]*\n)*$/.test(state.doc.sliceString(last.to, block.from))) {
+      const emptyParagraph = first - end - 1 >= 3
+      separator(end, first, { heading: last.heading })
+      reach(first)
+      if (SPACED_BLOCKS.has(child.name)) {
+        decorations.push({
+          from: block.from, to: block.from,
+          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
+        })
+      } else {
+        const classes = ['cm-md-flow-paragraph', !emptyParagraph && last.heading ? `cm-md-after-heading${last.heading}` : ''].filter(Boolean).join(' ')
+        decorations.push({ from: block.from, to: block.from, value: Decoration.line({ class: classes }) })
+      }
+    }
+    return block
+  }
+  // 引用末尾的空 `>` 行和文末一样：只留最后一行可输入的空段，回车新起的一段才看得见。
+  const close = (container: SyntaxNode, last: Block): void => {
+    if (container.name !== 'Blockquote') return
+    const end = state.doc.lineAt(last.to).number
+    const close = state.doc.lineAt(Math.max(container.from, container.to - 1)).number
+    if (close - end >= 2) separator(end, close, { heading: last.heading, tail: true })
+  }
+  const inner = (container: SyntaxNode, quoted: boolean): void => {
+    let last: Block | null = null
+    let leading = true
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (CONTAINER_MARKS.has(child.name) || blankQuote(child)) continue
+      if (math.some(range => child!.from < range.to && child!.to > range.from)) {
+        last = null
+        leading = false
+        continue
+      }
+      const block = step(container, quoted, child, last, leading)
+      leading = false
+      if (CONTAINERS.has(child.name)) inner(child, quoted || container.name === 'Blockquote')
+      last = block
+    }
+    if (last) close(container, last)
+  }
+  // 越过块间分隔后，下一行开头被藏起来的引用标记、缩进也算进同一段导航区间，
+  // 光标不会停在 `>` 前面，打的字也就不会跑出引用、列表。
+  const reach = (lineNumber: number): void => {
+    const line = state.doc.line(lineNumber)
+    const gap = gaps.at(-1)
+    const prefix = /^[ \t>]*/.exec(line.text)![0].length
+    if (gap && gap.right === line.from && prefix) gap.right = line.from + prefix
   }
   const blocks: Block[] = []
-  const children = nodes ?? topBlocks(state)
+  let own: Block | undefined
+  if (scope) {
+    if (scope.close) close(scope.container, previous!)
+    else own = step(scope.container, scope.quoted, nodes![0], previous, scope.leading)
+  }
+  const children = scope ? [] : nodes ?? topBlocks(state)
   for (const node of children) {
     // 属性区不参与正文排版；块公式可能横跨多个 Paragraph 节点，不能拆它内部的空行。
     if ((front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
@@ -172,7 +283,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
         // 0/1/2 个空行只作分隔，三个起保留可输入空段。
         const blankCount = first.number - state.doc.lineAt(previous.to).number - 1
         emptyParagraph = blankCount >= 3
-        separator(state.doc.lineAt(previous.to).number, first.number)
+        separator(state.doc.lineAt(previous.to).number, first.number, { heading: previous.heading })
       }
     }
     if (block.prose) {
@@ -188,15 +299,17 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
         value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : previous!.heading), block: node.name !== 'Table' || hasBlockWrapper(state, node.from), side: -1 }),
       })
     }
+    if (CONTAINERS.has(node.name) && !flat) inner(node, false)
     previous = block
   }
   // 文末保留可输入的空段落。一次 Enter 插入两个换行，屏幕上只新增一段。
-  if (tail && previous) {
+  if (!scope && tail && previous) {
     const tail = state.doc.sliceString(previous.to)
-    if (/^\n{2,}$/.test(tail)) {
-      separator(state.doc.lineAt(previous.to).number, state.doc.lines)
+    // 空行里可以有空格、制表符：列表项续段里回车新起的一段，光标那行带着缩进。
+    if (/^(?:\n[ \t]*){2,}$/.test(tail)) {
+      separator(state.doc.lineAt(previous.to).number, state.doc.lines, { heading: previous.heading, tail: true })
     }
-  } else if (tail && empty && blocks.length === 0 && /^\n+$/.test(protectedRanges.text)) {
+  } else if (!scope && tail && empty && blocks.length === 0 && /^\n+$/.test(protectedRanges.text)) {
     separator(1, state.doc.lines)
   }
   // 标题的隐藏 # 与前面的分隔组成同一段导航区间，右移后打字直接落在标题文字。
@@ -213,18 +326,35 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   return {
     decorations: Decoration.set(decorations.map(item => item.value.range(item.from, item.to)), true),
     atomic: Decoration.set(cursorRanges.map(range => Decoration.replace({}).range(range.from, range.to)), true),
-    gaps, blocks, protected: nodes ? [] : [...(front ? [front] : []), ...math], cursorRanges,
+    gaps, blocks, protected: nodes ? [] : [...(front ? [front] : []), ...math], cursorRanges, own,
   }
 }
+
+/** 只有 `>` 的嵌套引用：和只剩标记的行一样算空行，不当成一块。 */
+function blankQuote(node: SyntaxNode): boolean {
+  if (node.name !== 'Blockquote') return false
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name !== 'QuoteMark' && !blankQuote(child)) return false
+  }
+  return true
+}
+
+/** 空行：引用里只剩标记的行也算。 */
+const blankText = (text: string) => /^[ \t>]*$/.test(text)
 
 function layoutBlock(state: EditorState, node: SyntaxNode): Block {
   const first = state.doc.lineAt(node.from)
   const heading = /^ATXHeading([1-6])$/.exec(node.name)
   const marker = heading ? /^ {0,3}#{1,6}[ \t]+/.exec(first.text) : null
+  // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
+  let last = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
+  // 松散列表的项会把后面的分隔空行包进来，块终点按最后一行有字的行算。
+  if (/^(?:BulletList|OrderedList|ListItem)$/.test(node.name)) {
+    while (last > first.number && blankText(state.doc.line(last).text)) last--
+  }
   return {
     from: first.from,
-    // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
-    to: state.doc.lineAt(Math.max(node.from, node.to - 1)).to,
+    to: state.doc.line(last).to,
     contentFrom: first.from + (marker?.[0].length ?? 0),
     heading: heading ? Number(heading[1]) : 0,
     prose: node.name === 'Paragraph' || !!heading || plainList(state, node),
@@ -256,11 +386,18 @@ interface LayoutPart {
   from: number
   to: number
   name: string
+  // 所在容器（顶层为 -1）：同样边界的块换了容器，排法不同。
+  parent: number
   previous: Block | null
   skipped: boolean
   wrapped: boolean
   leading: boolean
   layout: Layout
+  // 改动碰到这一段就要重排：从上一块结尾到本块结尾后一行。
+  touchFrom: number
+  touchTo: number
+  // 这一份排版里最靠后的位置；整份都在改动之前的不用映射。
+  end: number
 }
 interface IncrementalLayout extends Layout {
   parts: LayoutPart[]
@@ -271,12 +408,26 @@ function mapLayout(layout: Layout, changes: ChangeDesc): Layout {
   const range = <T extends { from: number; to: number }>(item: T): T => ({
     ...item, from: changes.mapPos(item.from, -1), to: changes.mapPos(item.to, 1),
   })
+  // 各部分的装饰只用来认出要换掉的那几个，不需要跟着映射；位置都在部分的 touchFrom 到 end 之间。
   return {
-    decorations: layout.decorations.map(changes), atomic: layout.atomic.map(changes),
+    decorations: layout.decorations, atomic: layout.atomic,
     gaps: layout.gaps.map(item => ({ ...range(item), right: changes.mapPos(item.right, 1) })),
     blocks: layout.blocks.map(item => ({ ...range(item), contentFrom: changes.mapPos(item.contentFrom, -1) })),
     protected: layout.protected.map(range), cursorRanges: layout.cursorRanges.map(range),
+    own: layout.own && mapBlock(layout.own, changes),
   }
+}
+
+function mapBlock(block: Block, changes: ChangeDesc): Block {
+  return { ...block, from: changes.mapPos(block.from, -1), to: changes.mapPos(block.to, 1), contentFrom: changes.mapPos(block.contentFrom, -1) }
+}
+
+function layoutEnd(layout: Layout, to: number): number {
+  let end = Math.max(to, layout.blocks.at(-1)?.to ?? to)
+  for (const gap of layout.gaps) end = Math.max(end, gap.to, gap.right)
+  for (const range of layout.cursorRanges) end = Math.max(end, range.to)
+  for (const range of layout.protected) end = Math.max(end, range.to)
+  return end
 }
 
 function sameBlock(a: Block | null, b: Block | null): boolean {
@@ -288,46 +439,83 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
   const nodes = topBlocks(state)
   const protectedRanges = protection(state, nodes, value, changes)
   const { front, math } = protectedRanges
-  const mappedParts = value?.parts.map((part, index) => {
-    const mapped = changes && !changes.empty ? {
-      ...part, from: changes.mapPos(part.from, -1), to: changes.mapPos(part.to, 1),
-      previous: part.previous ? { ...part.previous, from: changes.mapPos(part.previous.from, -1),
-        to: changes.mapPos(part.previous.to, 1), contentFrom: changes.mapPos(part.previous.contentFrom, -1) } : null,
-      layout: mapLayout(part.layout, changes),
+  const edited = !!changes && !changes.empty
+  let changedFrom = state.doc.length + 1
+  if (edited) changes.iterChangedRanges(from => { changedFrom = Math.min(changedFrom, from) })
+  const mappedParts = value?.parts.map(part => {
+    const mapped = edited && part.end >= changedFrom ? {
+      ...part, from: changes.mapPos(part.from, -1), to: changes.mapPos(part.to, 1), parent: part.parent < 0 ? -1 : changes.mapPos(part.parent, -1),
+      previous: part.previous && mapBlock(part.previous, changes), layout: mapLayout(part.layout, changes),
+      touchFrom: changes.mapPos(part.touchFrom, -1), touchTo: changes.mapPos(part.touchTo, 1), end: changes.mapPos(part.end, 1),
     } : part
     return { part: mapped, original: part.layout,
-      touched: changes?.touchesRange(part.previous?.to ?? (index === 0 ? 0 : part.from),
-        part.layout.blocks[0]?.contentFrom ?? part.to) }
+      touched: edited && part.touchTo >= changedFrom && changes.touchesRange(part.touchFrom, part.touchTo) }
   }) ?? []
-  const old = new Map(mappedParts.map(item => [`${item.part.from}:${item.part.to}:${item.part.name}`, item]))
+  const keyOf = (from: number, to: number, name: string, parent: number) => `${from}:${to}:${name}:${parent}`
+  const old = new Map(mappedParts.map(({ part }, index) => [keyOf(part.from, part.to, part.name, part.parent), mappedParts[index]]))
   const parts: LayoutPart[] = []
   const retained = new Set<Layout>()
   const rebuilt: Layout[] = []
   let previous: Block | null = null
   let hasBlocks = false
-  const add = (from: number, to: number, name: string, nodes: SyntaxNode[], skipped: boolean): void => {
-    const found = old.get(`${from}:${to}:${name}`)
+  // 一个部分：顶层块、容器里的一块，或引用末尾的空 `>` 行。块边界、所在容器、上一块都没变，
+  // 改动也没碰到它，就原样沿用；否则只重排这一块。
+  const add = (from: number, to: number, name: string, parent: number, last: Block | null, leading: boolean,
+    skipped: boolean, options: LayoutOptions, touchFrom: number): Layout => {
+    const found = old.get(keyOf(from, to, name, parent))
     const part = found?.part
     const wrapped = name === 'Table' && hasBlockWrapper(state, from)
-    const layout = part && !found.touched && part.skipped === skipped && part.wrapped === wrapped && part.leading === (parts.length === 0) && sameBlock(part.previous, previous)
-      && sameBlock(part.layout.blocks[0] ?? null, nodes.length && !skipped ? layoutBlock(state, nodes[0]) : null)
-      && !!value?.protection.front === !!front
-      ? part.layout : buildLayout(state, { nodes, previous, tail: name === '', protection: protectedRanges, empty: !hasBlocks })
-    if (layout === part?.layout) retained.add(layout)
+    const layout = part && !found.touched && part.skipped === skipped && part.wrapped === wrapped && part.leading === leading
+      && sameBlock(part.previous, last) && !!value?.protection.front === !!front
+      ? part.layout : buildLayout(state, { ...options, previous: last, protection: protectedRanges })
+    const kept = layout === part?.layout
+    if (kept) retained.add(layout)
     else rebuilt.push(layout)
-    parts.push({ from, to, name, previous, skipped, wrapped, leading: parts.length === 0, layout })
-    hasBlocks ||= layout.blocks.length > 0
-    previous = layout.blocks.at(-1) ?? (skipped ? null : previous)
+    const head = layout.own ?? layout.blocks[0]
+    // 空引用、空列表段可能还属于这个语法节点，即使正文已经在前一行结束。
+    const touchTo = head ? Math.min(state.doc.length, Math.max(to, head.contentFrom, head.to + 1)) : to
+    parts.push({ from, to, name, parent, previous: last, skipped, wrapped, leading, layout, touchFrom, touchTo,
+      end: kept ? part.end : Math.max(touchTo, layoutEnd(layout, to)) })
+    return layout
   }
-  // 只比较顶层块边界；行内语法变化不影响段距，后台解析新增的块照常进入这里。
-  for (const node of nodes) {
+  // 容器里的块各自成一部分，顺序和全量排版一致；在长列表、长引用里打字只重排碰到的几块。
+  const visit = (container: SyntaxNode, block: Block, quoted: boolean): void => {
+    const start = state.doc.lineAt(container.from).from
+    let last: Block | null = null
+    let leading = true
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (CONTAINER_MARKS.has(child.name) || blankQuote(child)) continue
+      if (math.some(range => child!.from < range.to && child!.to > range.from)) {
+        last = null
+        leading = false
+        continue
+      }
+      const scope = { container, quoted, leading }
+      const layout = add(child.from, child.to, child.name, container.from, last, leading, false,
+        { nodes: [child], scope }, last?.to ?? (leading ? start : child.from))
+      leading = false
+      last = layout.own!
+      if (CONTAINERS.has(child.name)) visit(child, last, quoted || container.name === 'Blockquote')
+    }
+    if (last && container.name === 'Blockquote') {
+      add(container.from, block.to, '>', container.from, last, false, false, { scope: { container, quoted, leading: false, close: true } }, last.to)
+    }
+  }
+  // 只比较块边界；行内语法变化不影响段距，后台解析新增的块照常进入这里。
+  for (const [index, node] of nodes.entries()) {
     const skipped = !!(front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
       || node.name === 'LinkReference'
-    add(node.from, node.to, node.name, [node], skipped)
+    const layout = add(node.from, node.to, node.name, -1, previous, parts.length === 0, skipped,
+      { nodes: [node], tail: false, empty: !hasBlocks, flat: true }, previous?.to ?? (index === 0 ? 0 : node.from))
+    hasBlocks ||= layout.blocks.length > 0
+    const block = layout.blocks.at(-1)
+    if (block && CONTAINERS.has(node.name)) visit(node, block, false)
+    previous = block ?? (skipped ? null : previous)
   }
-  add(state.doc.length, state.doc.length, '', [], false)
+  add(state.doc.length, state.doc.length, '', -1, previous, parts.length === 0, false,
+    { nodes: [], tail: true, empty: !hasBlocks }, previous?.to ?? (parts.length === 0 ? 0 : state.doc.length))
   const layouts = parts.map(part => part.layout)
-  const removed = mappedParts.filter(item => !retained.has(item.part.layout)).map(item => item.original)
+  const removed = mappedParts.filter(item => !retained.has(item.part.layout))
   const update = (key: 'decorations' | 'atomic'): DecorationSet => {
     const add: Range<Decoration>[] = []
     for (const layout of rebuilt) {
@@ -337,12 +525,11 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
     const mapped = changes ? value[key].map(changes) : value[key]
     const discard = new Set<Decoration>()
     let from = state.doc.length, to = 0
-    for (const layout of removed) {
-      for (let cursor = layout[key].iter(); cursor.value; cursor.next()) {
-        discard.add(cursor.value)
-        from = Math.min(from, changes ? changes.mapPos(cursor.from, -1) : cursor.from)
-        to = Math.max(to, changes ? changes.mapPos(cursor.to, 1) : cursor.to)
-      }
+    for (const { part, original } of removed) {
+      if (original[key].size === 0) continue
+      for (let cursor = original[key].iter(); cursor.value; cursor.next()) discard.add(cursor.value)
+      from = Math.min(from, part.touchFrom, part.from)
+      to = Math.max(to, part.end)
     }
     return !discard.size && !add.length ? mapped : mapped.update({
       filterFrom: from, filterTo: Math.max(from, to), filter: (_from, _to, deco) => !discard.has(deco), add, sort: true,
@@ -366,6 +553,14 @@ const paragraphLayoutField = StateField.define<IncrementalLayout>({
   },
   provide: field => EditorView.decorations.from(field, value => value.decorations),
 })
+
+/**
+ * 严格包含 pos 的隐藏区间（块间分隔，及与之相连的标题 `#`），没有返回 null。
+ * 其他模块要越过块间分隔时按它取两端，不自己数空行：几个空行算分隔、几个起算空段只在这里定。
+ */
+export function hiddenRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  return state.field(paragraphLayoutField, false)?.cursorRanges.find(range => pos > range.from && pos < range.to) ?? null
+}
 
 // atomicRanges 管方向键；这里只修正直接交互产生的单光标落点。
 // 程序定位、历史恢复和多选区的精确位置由调用方负责，不能按主光标猜方向。
@@ -410,6 +605,15 @@ function emptyListLine(state: EditorState, pos: number): boolean {
 function prosePosition(state: EditorState, pos: number): boolean {
   const { blocks, protected: protectedRanges } = state.field(paragraphLayoutField)
   if (protectedRanges.some(range => pos >= range.from && pos < range.to)) return false
+  // 退出列表留下的可编辑空段也按正文换段。
+  const blank = state.doc.lineAt(pos)
+  if (blank.length === 0) {
+    let visible = false
+    state.field(paragraphLayoutField).decorations.between(blank.from, blank.from, (from, _to, value) => {
+      if (from === blank.from && value.spec.class?.includes('cm-md-flow-paragraph')) visible = true
+    })
+    if (visible) return true
+  }
   const block = blocks.find(item => pos >= item.from && pos <= item.to)
   if (block) return block.prose && !emptyListLine(state, pos)
   if (state.doc.lineAt(pos).text.trim() !== '') return false
@@ -450,6 +654,23 @@ function headingBackspace(view: EditorView): boolean {
   return true
 }
 
+/**
+ * 段首退格：光标停在隐藏分隔的末端时，整段分隔连同下一行被藏起来的 `>`、缩进一起删掉，和上一段合并。
+ * 引用里不能交给 Markdown 的默认退格：它先删 `> `，把这一段踢出引用。
+ */
+function separatorBackspace(view: EditorView): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (view.composing || state.readOnly || !range.empty || state.selection.ranges.length !== 1) return false
+  const gap = state.field(paragraphLayoutField).gaps.find(gap => gap.right === range.head)
+  if (!gap || !/^\n[ \t>\n]*$/.test(state.doc.sliceString(gap.from, gap.right))) return false
+  view.dispatch({
+    changes: { from: gap.from, to: gap.right },
+    selection: { anchor: gap.from }, userEvent: 'delete.backward', scrollIntoView: true,
+  })
+  return true
+}
+
 function joinHeadingForward(view: EditorView): boolean {
   const { state } = view
   const range = state.selection.main
@@ -472,14 +693,11 @@ function joinHeadingForward(view: EditorView): boolean {
 // moveVertically 落进隐藏区间时按移动方向整段跳过：下移越过行尾会跳到下一段，
 // 上移到标题行首会退回上一段，中间那一行被整个略过；跳过之后的光标还丢了目标列。
 // 落点停在区间端点上时自己落位：区间另一端单独占着起点与落点之间的那一行，就落到那一端。
-function moveLine(view: EditorView, forward: boolean): boolean {
-  const { state } = view
-  const range = state.selection.main
-  if (!range.empty || state.selection.ranges.length !== 1) return false
-  const next = view.moveVertically(range, forward)
-  const item = state.field(paragraphLayoutField).cursorRanges.find(gap => next.head === (forward ? gap.to : gap.from))
-  // 没停在隐藏区间端点上就没有经过跳转，交回默认按键和其他扩展处理。
-  if (!item) return false
+function visibleVertical(view: EditorView, range: SelectionRange, forward: boolean,
+  next = view.moveVertically(range, forward)): SelectionRange | null {
+  const item = view.state.field(paragraphLayoutField).cursorRanges.find(gap => next.head === (forward ? gap.to : gap.from))
+  // 没停在隐藏区间端点上就没有经过跳转。
+  if (!item) return null
   const start = view.coordsAtPos(range.head, range.assoc || 1)
   const landed = view.coordsAtPos(next.head, forward ? 1 : -1)
   const skipped = view.coordsAtPos(forward ? item.from : item.to, forward ? -1 : 1)
@@ -489,13 +707,26 @@ function moveLine(view: EditorView, forward: boolean): boolean {
     : skipped.bottom <= start.top && skipped.top >= landed.bottom)
   // 目标列按 moveVertically 的算法记下，连续移动才不会往行首漂。
   const goal = range.goalColumn ?? (start ? start.left - view.contentDOM.getBoundingClientRect().left : undefined)
-  view.dispatch({
-    // 要传 EditorSelection：单个 SelectionRange 会被当成 {anchor, head}，关联方向和目标列都丢掉。
-    selection: EditorSelection.create([between
-      ? EditorSelection.cursor(forward ? item.from : item.to, forward ? -1 : 1, undefined, goal)
-      : EditorSelection.cursor(next.head, next.assoc, undefined, goal)]),
-    scrollIntoView: true, userEvent: 'select',
-  })
+  return between
+    ? EditorSelection.cursor(forward ? item.from : item.to, forward ? -1 : 1, undefined, goal)
+    : EditorSelection.cursor(next.head, next.assoc, undefined, goal)
+}
+
+/** 按段落排版看得见的行上下移动：表格等自带上下键的扩展也用它，空段才不会被跳过。 */
+export function moveVerticallyVisible(view: EditorView, range: SelectionRange, forward: boolean): SelectionRange {
+  const next = view.moveVertically(range, forward)
+  return visibleVertical(view, range, forward, next) ?? next
+}
+
+function moveLine(view: EditorView, forward: boolean): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (!range.empty || state.selection.ranges.length !== 1) return false
+  const moved = visibleVertical(view, range, forward)
+  // 没经过隐藏区间，交回默认按键和其他扩展处理。
+  if (!moved) return false
+  // 要传 EditorSelection：单个 SelectionRange 会被当成 {anchor, head}，关联方向和目标列都丢掉。
+  view.dispatch({ selection: EditorSelection.create([moved]), scrollIntoView: true, userEvent: 'select' })
   return true
 }
 
@@ -504,19 +735,25 @@ function moveLine(view: EditorView, forward: boolean): boolean {
 const lineEndClick = EditorView.mouseSelectionStyle.of((view, event) => {
   if (event.button !== 0 || event.detail !== 1 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return null
   const start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false)
-  const gap = view.state.field(paragraphLayoutField).gaps.find(item => start.pos > item.from && start.pos <= item.to)
+  const gap = view.state.field(paragraphLayoutField).gaps.find(gap => start.pos > gap.from && start.pos < gap.right)
   if (!gap) return null
-  let { from, to } = gap
+  let { from, to, right } = gap
+  const left = start.pos <= to
+  let anchor = left ? from : right
   return {
     update(update) {
-      if (update.docChanged) [from, to] = [update.changes.mapPos(from, -1), update.changes.mapPos(to, 1)]
+      if (!update.docChanged) return
+      from = update.changes.mapPos(from, -1)
+      to = update.changes.mapPos(to, 1)
+      right = update.changes.mapPos(right, 1)
+      anchor = left ? from : right
     },
     get(current) {
       const { pos } = view.posAndSideAtCoords({ x: current.clientX, y: current.clientY }, false)
-      // 仍在同一处隐藏区间里就是单击；拖出去之后才成为从行尾开始的选区。
-      return EditorSelection.create([pos >= from && pos <= to
-        ? EditorSelection.cursor(from, -1)
-        : EditorSelection.range(from, pos)])
+      const sameLine = anchor === from ? pos >= from && pos <= to : pos > to && pos <= right
+      return EditorSelection.create([sameLine
+        ? EditorSelection.cursor(anchor, anchor === from ? -1 : 1)
+        : EditorSelection.range(anchor, pos)])
     },
   }
 })
@@ -529,6 +766,7 @@ export const paragraphLayout: Extension = [
   Prec.high(keymap.of([
     { key: 'Enter', run: newParagraph },
     { key: 'Backspace', run: headingBackspace },
+    { key: 'Backspace', run: separatorBackspace },
     { key: 'Delete', run: joinHeadingForward },
     { key: 'ArrowDown', run: view => moveLine(view, true) },
     { key: 'ArrowUp', run: view => moveLine(view, false) },
