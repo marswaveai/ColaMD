@@ -12,6 +12,7 @@ import { EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, State
 import { getIndentUnit, indentUnit, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 import { renderedLinePrefix } from './live-preview'
+import { outdentContainer } from './container-outdent'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
 import {
   BULLET_INDENT,
@@ -740,6 +741,8 @@ function handleTab(view: EditorView, direction: 1 | -1): boolean {
   const endLine = state.doc.lineAt(endPos)
 
   if (startLine.number === endLine.number) {
+    // Shift+Tab 先按结构退出容器（顶层列表项去标记、引用退出列表或移出引用），其余照旧。
+    if (direction === -1 && startLine.from > fmEnd && outdentContainer(view, tree, startLine.number)) return true
     if (editCodeIndentation(view, startLine.number, endLine.number, direction)) return true
     if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
     return indentSingleLine(view, startLine.number, direction)
