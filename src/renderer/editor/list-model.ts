@@ -315,6 +315,17 @@ export function isDeeperEmptyQuote(doc: Text, number: number): boolean {
  * 但绝不把其中的行当成列表项解析。
  * 返回 null 表示该行不在任何列表块中。
  */
+/** 去掉行首的 `depth` 层引用标记，标记不够时返回 null。 */
+function stripQuoteMarks(text: string, depth: number): string | null {
+  let rest = text
+  for (let i = 0; i < depth; i++) {
+    const mark = /^[ \t]*>[ \t]?/.exec(rest)
+    if (!mark) return null
+    rest = rest.slice(mark[0].length)
+  }
+  return rest
+}
+
 export function scanListBlock(
   doc: Text,
   anchorLine: number,
@@ -357,7 +368,11 @@ export function scanListBlock(
     if (n < 1 || n > doc.lines) return 'stop'
     const text = doc.line(n).text
     const qp = QUOTE_PREFIX_RE.exec(text)?.[0] ?? ''
-    if (countQuotes(qp) !== quoteDepth) return 'stop'
+    if (countQuotes(qp) !== quoteDepth) {
+      // 列表项里缩进的引用行（`   > 引用`）是这一项的内容，不截断列表；顶格的引用行才把列表断开。
+      const inner = countQuotes(qp) > quoteDepth ? stripQuoteMarks(text, quoteDepth) : null
+      return inner !== null && /^[ \t]+>/.test(inner) ? 'indented' : 'stop'
+    }
     const rest = text.slice(qp.length)
     if (rest.trim() === '') return 'stop'
     if (getExcluded(n)) {
