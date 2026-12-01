@@ -11,12 +11,18 @@
 // 这里把「连续非空列表块」的层级、父子、同级分组和子树范围统一算清楚；
 // 语法树只负责排除围栏代码块、HTML 块、表格、属性区等真正的非列表块。
 
-import type { Text } from '@codemirror/state'
+import { Annotation, type Text } from '@codemirror/state'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { frontmatterRange } from './math-scan'
 
+/** 缩进后的容器续行仍在原列表项内，不需要重算序号。 */
+export const preserveListNumbering = Annotation.define<boolean>()
+
 /** 引用前缀：每层 `>` 最多吃掉后面紧跟的一个空格或制表符（与 live-preview hideMarker 对齐），其余空白归列表缩进。 */
 export const QUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)+/
+
+/** 让引用正文开头的制表符保留为正文，避免 Markdown 将它解释成代码缩进。 */
+export const QUOTE_TAB_GUARD = '\u200b'
 
 /**
  * 剥掉引用前缀后的列表行：缩进 + 标记 + 普通空格 + 可选的任务框。
@@ -106,17 +112,18 @@ export interface ListBlock {
 export function adjustLeadEdit(
   leadRaw: string,
   deltaCols: number,
+  tabSize = 4,
 ): { removeChars: number; replaceWith: string } {
   if (deltaCols === 0) return { removeChars: 0, replaceWith: '' }
   if (deltaCols > 0) {
     if (!leadRaw.includes('\t')) {
       return { removeChars: 0, replaceWith: ' '.repeat(deltaCols) }
     }
-    const targetCols = expandIndent(leadRaw) + deltaCols
+    const targetCols = expandIndent(leadRaw, 0, tabSize) + deltaCols
     return { removeChars: leadRaw.length, replaceWith: ' '.repeat(targetCols) }
   }
   if (leadRaw.length === 0) return { removeChars: 0, replaceWith: '' }
-  const totalCols = expandIndent(leadRaw)
+  const totalCols = expandIndent(leadRaw, 0, tabSize)
   const targetCols = Math.max(0, totalCols + deltaCols)
   if (targetCols === 0) {
     return { removeChars: leadRaw.length, replaceWith: '' }
@@ -124,8 +131,8 @@ export function adjustLeadEdit(
   if (!leadRaw.includes('\t')) {
     return { removeChars: Math.min(leadRaw.length, -deltaCols), replaceWith: '' }
   }
-  if (/^\t+$/.test(leadRaw) && targetCols % 4 === 0) {
-    const keepTabs = targetCols / 4
+  if (/^\t+$/.test(leadRaw) && targetCols % tabSize === 0) {
+    const keepTabs = targetCols / tabSize
     return { removeChars: leadRaw.length - keepTabs, replaceWith: '' }
   }
   return { removeChars: leadRaw.length, replaceWith: ' '.repeat(targetCols) }
@@ -139,10 +146,10 @@ export function countQuotes(prefix: string): number {
   return count
 }
 
-export function expandIndent(raw: string, startCol = 0): number {
+export function expandIndent(raw: string, startCol = 0, tabSize = 4): number {
   let cols = startCol
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === '\t') cols += 4 - (cols % 4)
+    if (raw[i] === '\t') cols += tabSize - (cols % tabSize)
     else cols += 1
   }
   return cols - startCol
@@ -221,20 +228,52 @@ export function isActiveOrderedListLine(
 ): ParsedListLine | null {
   if (isExcludedLine(doc, tree, lineNumber, fmEnd)) return null
   const line = doc.line(lineNumber)
-  const parsed = parseListLine(line.text)
-  if (!parsed || parsed.kind !== 'ordered') return null
-  const markFrom = line.from + parsed.markerStart
+  const parsed = parseEditableListLine(tree, line.text, line.from)
+  return parsed?.kind === 'ordered' ? parsed : null
+}
+
+/** 键盘只接管实际列表和刚输入标记的空项，普通段落里的数字仍是正文。 */
+export function parseEditableListLine(tree: Tree, text: string, lineFrom: number): ParsedListLine | null {
+  const parsed = parseListLine(text)
+  if (!parsed) return null
+  const markFrom = lineFrom + parsed.markerStart
   const inner = tree.resolveInner(Math.min(markFrom, tree.length), 1)
-  if (inner.name === 'ListMark') return parsed
+  if (inner.name === 'ListMark' && inner.from === markFrom) return parsed
   if (parsed.isEmpty && !parsed.box && inner.name === 'Paragraph') return parsed
   return null
 }
 
-const EXCLUDED_NODES = new Set(['FencedCode', 'HTMLBlock', 'Table', 'CommentBlock'])
+const EXCLUDED_NODES = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'Table', 'CommentBlock'])
+
+/** 同行只有制表空白时，解析器可能把空列表项的正文识别成缩进代码。 */
+export function isEmptyListCode(doc: Text, code: SyntaxNode): boolean {
+  if (code.name !== 'CodeBlock' || code.parent?.name !== 'ListItem') return false
+  const line = doc.lineAt(code.from)
+  const mark = code.parent.getChild('ListMark')
+  return !!mark && mark.from >= line.from && code.to <= line.to && !doc.sliceString(code.from, code.to).trim()
+}
+
+export function excludedBlockAt(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
+  if (pos > tree.length) return null
+  for (let node: SyntaxNode | null = tree.resolve(pos, side); node; node = node.parent) {
+    if (EXCLUDED_NODES.has(node.name)) return node
+  }
+  return null
+}
+
+/** 可用于整篇文档，也可用于重排器独立解析的窗口。 */
+export function isExcludedListContext(tree: Tree, text: string, lineFrom: number): boolean {
+  const quoteLen = QUOTE_PREFIX_RE.exec(text)?.[0].length ?? 0
+  const lead = /^[ \t]*/.exec(text.slice(quoteLen))![0].length
+  const offset = quoteLen + lead
+  const probe = lineFrom + offset
+  // 只有大于号或空格的代码行可能让前缀探针落到语法块的右边界。
+  return !!excludedBlockAt(tree, probe, 1)
+    || (offset > 0 && offset === text.length && !!excludedBlockAt(tree, probe, -1))
+}
 
 /**
- * 某一行是否落在真正的非列表块（属性区、围栏代码、HTML 块、表格）内。
- * 注意不排除 `CodeBlock`（缩进代码块），以免合法的深层缩进列表项被误杀。
+ * 某一行是否落在真正的非列表块内。合法的深层列表项在语法树上仍是 ListItem。
  */
 export function isExcludedLine(
   doc: Text,
@@ -245,19 +284,27 @@ export function isExcludedLine(
   const line = doc.line(lineNumber)
   const endOfFm = fmEnd ?? frontmatterEnd(doc)
   if (endOfFm >= 0 && line.from <= endOfFm) return true
-  if (!tree) return false
-  const probe = Math.min(line.to, line.from + (QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0))
-  let node: SyntaxNode | null = tree.resolveInner(Math.min(probe, tree.length), 1)
-  while (node) {
-    if (EXCLUDED_NODES.has(node.name)) return true
-    node = node.parent
-  }
-  return false
+  return tree ? isExcludedListContext(tree, line.text, line.from) : false
 }
 
 /** 剥掉引用前缀后，这一行是不是空行。 */
 export function isBlankAfterQuote(text: string): boolean {
   return text.replace(QUOTE_PREFIX_RE, '').trim() === ''
+}
+
+/** 空行正在新开更深一层的引用，而不是在上一段引用里添加空段。 */
+export function isDeeperEmptyQuote(doc: Text, number: number): boolean {
+  const text = doc.line(number).text
+  const prefix = QUOTE_PREFIX_RE.exec(text)?.[0]
+  if (!prefix || text.slice(prefix.length).trim()) return false
+  const depth = countQuotes(prefix)
+  if (depth < 2) return false
+  for (let n = number - 1; n >= 1; n--) {
+    const previous = doc.line(n).text
+    if (!isBlankAfterQuote(previous)) return countQuotes(QUOTE_PREFIX_RE.exec(previous)?.[0] ?? '') < depth
+    if (!previous.includes('>')) break
+  }
+  return true
 }
 
 /**
@@ -268,6 +315,17 @@ export function isBlankAfterQuote(text: string): boolean {
  * 但绝不把其中的行当成列表项解析。
  * 返回 null 表示该行不在任何列表块中。
  */
+/** 去掉行首的 `depth` 层引用标记，标记不够时返回 null。 */
+function stripQuoteMarks(text: string, depth: number): string | null {
+  let rest = text
+  for (let i = 0; i < depth; i++) {
+    const mark = /^[ \t]*>[ \t]?/.exec(rest)
+    if (!mark) return null
+    rest = rest.slice(mark[0].length)
+  }
+  return rest
+}
+
 export function scanListBlock(
   doc: Text,
   anchorLine: number,
@@ -310,7 +368,11 @@ export function scanListBlock(
     if (n < 1 || n > doc.lines) return 'stop'
     const text = doc.line(n).text
     const qp = QUOTE_PREFIX_RE.exec(text)?.[0] ?? ''
-    if (countQuotes(qp) !== quoteDepth) return 'stop'
+    if (countQuotes(qp) !== quoteDepth) {
+      // 列表项里缩进的引用行（`   > 引用`）是这一项的内容，不截断列表；顶格的引用行才把列表断开。
+      const inner = countQuotes(qp) > quoteDepth ? stripQuoteMarks(text, quoteDepth) : null
+      return inner !== null && /^[ \t]+>/.test(inner) ? 'indented' : 'stop'
+    }
     const rest = text.slice(qp.length)
     if (rest.trim() === '') return 'stop'
     if (getExcluded(n)) {
@@ -525,17 +587,15 @@ export function findFirstDirectChild(block: ListBlock, lineNumber: number): Bloc
   return next.parentLine === self.lineNumber ? next : null
 }
 
-/** 找同一连续块里在当前行之前的最近一条缩进 <= maxLead 的列表项（用作 Tab 缩进时的父项）。 */
-export function findIndentParent(
-  block: ListBlock,
-  lineNumber: number,
-  maxLead: number,
-): BlockItem | null {
+/** Tab 把当前项挂到上一个同层项下面。已是首个子项时，没有新的父项。 */
+export function findIndentParent(block: ListBlock, lineNumber: number): BlockItem | null {
   const idx = block.itemIndexByLine.get(lineNumber)
   if (idx === undefined || idx <= 0) return null
+  const { depth } = block.items[idx]
   for (let i = idx - 1; i >= 0; i--) {
     const prev = block.items[i]
-    if (prev.parsed.lead <= maxLead) return prev
+    if (prev.depth < depth) break
+    if (prev.depth === depth) return prev
   }
   return null
 }

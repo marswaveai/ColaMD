@@ -7,8 +7,8 @@
 // 逐条查下来是一串边界叠在一起。这个脚本把每一处钉住，防止下次动内核、动装饰层、
 // 动语言包命令时又悄悄退化。
 //
-// 判定标准参照 Obsidian / Typora 的实时预览：行中回车也续标记、行首退格先拆结构
-// 再粘行、待办框后面退格只拆框、代码围栏里不接管、引用前缀不丢。
+// 行中回车也续标记、行首退格先拆结构再粘行、待办框后面退格只拆框、
+// 代码围栏里不接管、引用前缀不丢。
 //
 // 用法: npm run verify:list（先 npm run build）
 // 键盘走 CDP 真键事件（合成的 KeyboardEvent CodeMirror 不认）；文档与光标从
@@ -81,7 +81,9 @@ function evaluate(client, expression) {
 const KEYS = {
   Enter: { key: 'Enter', code: 'Enter', vkc: 13 },
   Backspace: { key: 'Backspace', code: 'Backspace', vkc: 8 },
+  Delete: { key: 'Delete', code: 'Delete', vkc: 46 },
   Tab: { key: 'Tab', code: 'Tab', vkc: 9 },
+  Escape: { key: 'Escape', code: 'Escape', vkc: 27 },
   Home: { key: 'Home', code: 'Home', vkc: 36 },
   ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vkc: 37 },
   ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vkc: 38 },
@@ -135,7 +137,7 @@ const scenarios = [
   { name: '待办行尾回车续待办', doc: '- [ ] 甲', cursor: (d) => [d.length], keys: ['Enter'], expect: '- [ ] 甲\n- [ ] ' },
   { name: '有序行尾回车续下号', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. 甲\n2. ', expectHead: (d) => d.length },
   // 行首退格先拆这一行的结构，最后才轮到粘行；不能落成 `- 甲- 乙`
-  { name: '行首退格拆标记而不是粘行', doc: '- 甲\n- 乙', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '- 甲\n乙', expectHead: (d) => d.indexOf('乙') },
+  { name: '非首项行首退格拆标记成上一项续行而不是粘行', doc: '- 甲\n- 乙', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '- 甲\n  乙', expectHead: (d) => d.indexOf('乙') },
   { name: '普通段落前的列表行首退格拆标记', doc: '上文\n- 甲', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '上文\n甲' },
   { name: '缩进项行首退格先退一级', doc: '- 甲\n  - 乙', cursor: (d) => [at(d, '乙') - 2], keys: ['Backspace'], expect: '- 甲\n- 乙' },
   // 围栏里的 `- ` 是代码，不是列表
@@ -167,11 +169,91 @@ const scenarios = [
   { name: '三级列表首字前退格退成二级', doc: '- 甲\n  - 乙\n    - 丙', cursor: (d) => [at(d, '丙')], keys: ['Backspace'], expect: '- 甲\n  - 乙\n  - 丙', expectHead: (d) => at(d, '丙') },
   // 有序列表退格契约（2026-11-20 橘子拍板）：
   // 第一项首字前退格 -> 第一行取消列表格式，下方立刻变成 1. / 2. 且格式不丢；
-  // 非首项首字前退格 -> 不拆成中间普通行，直接合并到上一项末尾并顺延下方。
+  // 非首项首字前退格 -> 有正文时保留为续行，空项去掉标记后留在原行。
   { name: '有序列表首项退格取消第一行格式且下方归 1.', doc: '1. 测试\n2. 测试\n3. ', cursor: (d) => [at(d, '测试')], keys: ['Backspace'], expect: '测试\n1. 测试\n2. ', expectHead: () => 0 },
   { name: '普通段落下方删掉整行 1. 下方立刻归 1.', doc: '测试\n1. 第一条\n2. 测试\n3. ', cursor: (d) => [at(d, '1. 第一条'), at(d, '2. 测试')], keys: ['Backspace'], expect: '测试\n1. 测试\n2. ' },
-  { name: '有序列表非首项首字前退格直接合并到上一项', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '1. 甲乙\n2. 丙', expectHead: (d) => at(d, '乙') },
-  { name: '有序列表非首空项首字前退格删空项回上行末', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Backspace'], expect: '1. 甲\n2. 丙', expectHead: (d) => at(d, '\n2. 丙') },
+  { name: '有序列表非首项首字前退格成上一项续行，后面的项续号', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '1. 甲\n   乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '两位序号非首项退格对齐上一项正文', doc: '9. 甲\n10. 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '9. 甲\n   乙', expectHead: (d) => at(d, '乙') },
+  { name: '有序列表末尾空项退格后原地变成上一项的续段', doc: '1. 测试\n2. ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '1. 测试\n\n   ', expectHead: (d) => d.length },
+  { name: '无序列表末尾空项退格后原地变成上一项的续段', doc: '- 甲\n- ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '- 甲\n\n  ', expectHead: (d) => d.length },
+  { name: '两层引用中的空列表项退格保留引用和当前续段', doc: '> > 1. 甲\n> > 2. ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '> > 1. 甲\n> >\n> >    ', expectHead: (d) => d.length },
+  { name: '空项留下的行再退格才合并上一行', doc: '1. 测试\n2. ', cursor: (d) => [d.length], keys: ['Backspace', 'Backspace'], expect: '1. 测试', expectHead: (d) => d.length },
+  { name: '退出空项后撤销恢复标记和光标', doc: '1. 测试\n2. ', cursor: (d) => [d.length], keys: ['Backspace', ['KeyZ', process.platform === 'darwin' ? 4 : 2]], expect: '1. 测试\n2. ', expectHead: (d) => d.length },
+  { name: '重做退出空项恢复可输入落点并保留两条内层引用', doc: '> - 甲\n> - \n> >\n> >\n> 乙',
+    cursor: (d) => [d.indexOf('\n', d.indexOf('\n') + 1)],
+    keys: ['Enter', ['KeyZ', process.platform === 'darwin' ? 4 : 2], ['KeyZ', process.platform === 'darwin' ? 12 : 10]],
+    expect: '> - 甲\n>\n> \n>\n> >\n> >\n> 乙', expectHead: () => 10 },
+  { name: '段中回车拆项后退格成续行、再退格回顶格、Tab 回到正文下', doc: '1. 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Enter', 'Backspace', 'Backspace', 'Tab'], expect: '1. 甲\n   乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '列表下隔空行的段落 Tab 对齐外层正文', doc: '1. 甲\n   - 乙\n\n丙', cursor: (d) => [at(d, '丙')], keys: ['Tab'], expect: '1. 甲\n   - 乙\n\n   丙', expectHead: (d) => at(d, '丙') },
+  { name: '列表下隔空行的段落再按 Tab 对齐里层正文、不插制表符', doc: '1. 甲\n   - 乙\n\n丙', cursor: (d) => [at(d, '丙')], keys: ['Tab', 'Tab', 'Tab'], expect: '1. 甲\n   - 乙\n\n     丙', expectHead: (d) => at(d, '丙') },
+  { name: '列表下隔空行的段落 Shift+Tab 逐级退回', doc: '1. 甲\n   - 乙\n\n     丙', cursor: (d) => [at(d, '丙')], keys: [['Tab', 8]], expect: '1. 甲\n   - 乙\n\n   丙', expectHead: (d) => at(d, '丙') },
+  { name: '列表中间的空项退格后保留可输入续段', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Backspace'], expect: '1. 甲\n\n   \n1. 丙', expectHead: () => 9 },
+  { name: '行尾向前删除只并下一项的正文并补号', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '\n')], keys: ['Delete'], expect: '1. 甲乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '行尾向前删除跨已隐藏的空行，只并下一项正文', doc: '1. 甲\n\n2. 乙', cursor: (d) => [at(d, '\n')], keys: ['Delete'], expect: '1. 甲乙', expectHead: (d) => at(d, '乙') },
+  { name: '行尾向前删除经过分隔时保留代码块', doc: '甲\n\n    > 乙', cursor: (d) => [at(d, '\n')], keys: ['Delete'], expect: '甲\n\n    > 乙', expectHead: (d) => at(d, '>') },
+  { name: '行尾向前删除保留列表起始的围栏代码', doc: '甲\n\n- ```\n  乙\n  ```', cursor: (d) => [at(d, '\n')], keys: ['Delete'],
+    expect: '甲\n\n- ```\n  乙\n  ```', expectHead: (d) => at(d, '```') },
+  { name: '行尾向前删除保留下方子列表', doc: '1. 甲\n    1. 乙\n        1. 丙\n2. 丁', cursor: (d) => [at(d, '\n')], keys: ['Delete'], expect: '1. 甲乙\n    1. 丙\n2. 丁', expectHead: (d) => at(d, '乙') },
+  { name: '行尾向前删除只并下一引用行的正文', doc: '> 甲\n> 乙', cursor: (d) => [at(d, '\n')], keys: ['Delete'], expect: '> 甲乙', expectHead: (d) => at(d, '乙') },
+  { name: '缩进代码的序号后退格只删一个空格', doc: '    1. 示例', cursor: (d) => [at(d, '示例')], keys: ['Backspace'], expect: '    1.示例' },
+  { name: '引用内缩进代码行尾退格保留字面大于号', doc: '>     > ', cursor: (d) => [d.length], keys: ['Backspace'],
+    expect: '>     >', expectHead: (d) => d.length },
+  { name: '缩进代码行尾回车沿用代码缩进，不续编号', doc: '    7. 示例', cursor: (d) => [d.length], keys: ['Enter'], expect: '    7. 示例\n    ' },
+  { name: '引用内缩进代码回车保留引用和代码缩进', doc: '>     甲乙', cursor: (d) => [at(d, '乙')], keys: ['Enter'],
+    expect: '>     甲\n>     乙', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码把大于号保留为代码正文', doc: '>     甲\n>     > 乙', cursor: (d) => [at(d, '乙')], keys: ['Enter'],
+    expect: '>     甲\n>     > \n>     乙', expectHead: (d) => at(d, '乙') },
+  { name: '单层引用首字前连续 Tab 保留引用正文',
+    doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '> \u200b\t\t\t引用', expectHead: (d) => at(d, '引用') },
+  { name: '双层引用首字前连续 Tab 只插入一个前导保护字符',
+    doc: '> > 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '> > \u200b\t\t\t引用', expectHead: (d) => at(d, '引用') },
+  { name: '引用内反向选区 Tab 在原位置替换选中文字',
+    doc: '> 甲乙丙', cursor: (d) => [at(d, '丙'), at(d, '乙')], keys: ['Tab'],
+    expect: '> 甲\t丙', expectHead: (d) => at(d, '丙') },
+  { name: '引用首字前退格同时移除最后一个 Tab 和前导保护字符',
+    doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
+    expect: '> 引用', expectHead: (d) => at(d, '引用') },
+  { name: '顶层围栏代码 Tab 插在光标处',
+    doc: '```md\n甲乙\n```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '```md\n甲\t乙\n```', expectHead: (d) => at(d, '乙') },
+  { name: '顶层围栏代码行尾 Tab 只在行尾写制表符，不整行缩进',
+    doc: '```md\n甲乙\n  丙\n```', cursor: (d) => [at(d, '乙') + 1], keys: ['Tab'],
+    expect: '```md\n甲乙\t\n  丙\n```', expectHead: (d) => at(d, '乙') + 2 },
+  { name: '列表内围栏代码行尾 Tab 只在行尾写制表符',
+    doc: '- 项目\n\n  ```md\n  第一行\n    第二行\n  ```', cursor: (d) => [at(d, '第一行') + 3], keys: ['Tab'],
+    expect: '- 项目\n\n  ```md\n  第一行\t\n    第二行\n  ```', expectHead: (d) => at(d, '第一行') + 4 },
+  { name: '引用内围栏代码 Tab 插在光标处',
+    doc: '> ```md\n> 甲乙\n> ```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '> ```md\n> 甲\t乙\n> ```', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码 Tab 保留引用与缩进代码前缀',
+    doc: '>     甲乙', cursor: (d) => [at(d, '乙')], keys: ['Tab', 'Tab'],
+    expect: '>     甲\t\t乙', expectHead: (d) => at(d, '乙') },
+  { name: '引用内缩进代码 Shift+Tab 只移除额外的代码缩进',
+    doc: '>     甲\n>       乙', cursor: (d) => [d.length], keys: [['Tab', 8], ['Tab', 8]],
+    expect: '>     甲\n>     乙', expectHead: (d) => d.length },
+  { name: '列表内围栏代码 Shift+Tab 不删维持列表归属的空格',
+    doc: '- 项目\n\n  ```md\n  甲\n    乙\n  ```', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8], ['Tab', 8]],
+    expect: '- 项目\n\n  ```md\n  甲\n  乙\n  ```', expectHead: (d) => at(d, '乙') + 1 },
+  { name: '列表内围栏空代码行 Tab 补齐容器前缀后写制表符',
+    doc: '- 项目\n\n  ```md\n\n  ```', cursor: (d) => [at(d, 'md\n') + 3], keys: ['Tab'],
+    expect: '- 项目\n\n  ```md\n  \t\n  ```', expectHead: (d) => at(d, '\t') + 1 },
+  { name: '多选引用代码 Tab 只缩进代码内容并保留反向选区',
+    doc: '> ```md\n> 甲\n> 乙\n> ```', cursor: (d) => [at(d, '乙') + 1, at(d, '甲')], keys: ['Tab'],
+    expect: '> ```md\n>   甲\n>   乙\n> ```', expectHead: (d) => at(d, '甲'), expectAnchor: (d) => at(d, '乙') + 1 },
+  { name: '围栏标记行按 Tab 不改变结构',
+    doc: '> ```md\n> 甲\n> ```', cursor: (d) => [d.length], keys: ['Tab', ['Tab', 8]],
+    expect: '> ```md\n> 甲\n> ```', expectHead: (d) => d.length },
+  { name: '代码退缩进不让字面的反引号提前结束围栏',
+    doc: '> ```md\n>     ```\n> 甲\n> ```', cursor: (d) => [at(d, '\n> 甲')], keys: [['Tab', 8]],
+    expect: '> ```md\n>     ```\n> 甲\n> ```', expectHead: (d) => at(d, '\n> 甲') },
+  { name: '引用列表围栏回车保留容器与当前代码行缩进', doc: '> - ```\n>     甲乙\n>   ```',
+    cursor: (d) => [at(d, '乙')], keys: ['Enter'], expect: '> - ```\n>     甲\n>     乙\n>   ```', expectHead: (d) => at(d, '乙') },
+  { name: '列表围栏首行回车沿用列表缩进', doc: '- ```\n  甲\n  ```', cursor: (d) => [at(d, '\n')], keys: ['Enter'],
+    expect: '- ```\n  \n  甲\n  ```', expectHead: (d) => d.indexOf('\n', d.indexOf('\n') + 1) },
+  { name: '正文中未成列表的数字在回车时仍是正文', doc: '前文\n2026. 敬请期待', cursor: (d) => [d.length], keys: ['Enter'], expect: '前文\n2026. 敬请期待\n\n' },
+  { name: '缩进代码中的大于号保持原样', doc: '    > 代码', cursor: (d) => [at(d, '代码')], keys: ['Backspace'], expect: '    >代码' },
   // 孤立空首项 `1. ` 按回车保留 1. 并续 2.；再按回车删除 2. 保留 1.（2026-11-20 橘子拍板）
   { name: '敲完 1. 空格直接回车保留 1. 并出 2.', doc: '1. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. \n2. ', expectHead: (d) => d.length },
   { name: '普通文字下方敲 1. 空格直接回车保留 1. 并出 2.', doc: '测试\n1. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '测试\n1. \n2. ', expectHead: (d) => d.length },
@@ -179,9 +261,10 @@ const scenarios = [
   { name: '有内容项后连按两次回车退出列表', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. 甲\n', expectHead: (d) => d.length },
   // 隔着空行彼此独立，都从 1. 起算（2026-11-20 橘子拍板）
   { name: '隔着空行敲 1. 空格保持 1. 不跨空行联动', doc: '1. 甲\n2. 乙\n\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. 乙\n\n1. ', expectHead: (d) => d.length },
-  { name: '中间空项回车退出形成空行后下方归 1.', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Enter'], expect: '1. 甲\n\n1. 丙', expectHead: () => 5 },
+  // 两项之间只隔一行空行会被段落排版收成分隔，退出时补成三行、光标在中间那行（看得见的空段）。
+  { name: '中间空项回车退出形成空段后下方归 1.', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Enter'], expect: '1. 甲\n\n\n\n1. 丙', expectHead: () => 6 },
   { name: '紧贴上一项敲 1. 空格顺延成下一号', doc: '1. 甲\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. ', expectHead: (d) => d.length },
-  // 有序列表高级结构：进位护缩进、带子列表行尾回车、子树联动、首项禁 Tab、多行选区 Tab、软换行
+  // 有序列表高级结构：进位护缩进、带子列表行尾回车、子树联动、首项正文 Tab、多行选区 Tab、软换行
   { name: '9. 涨成 10. 时旧 3 空格子项自动补缩进不脱钩', doc: '8. 甲\n9. 乙\n   1. 子', cursor: (d) => [at(d, '甲') + 1], keys: ['Enter'], expect: '8. 甲\n9. \n10. 乙\n    1. 子' },
   { name: '带子列表的父项行尾回车插入为第一条子项', doc: '1. 甲\n    1. 子1\n2. 乙', cursor: (d) => [at(d, '甲') + 1], keys: ['Enter'], expect: '1. 甲\n    1. \n    2. 子1\n2. 乙', expectHead: (d) => at(d, '    1. ') + 7 },
   { name: '有序项正文首字前回车在上方插空项原项顺延', doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲')], keys: ['Enter'], expect: '1. \n2. 甲\n3. 乙', expectHead: (d) => at(d, '甲') },
@@ -194,8 +277,54 @@ const scenarios = [
   { name: '嵌套空子项回车先退一级成上层同级项', doc: '1. 甲\n    1. 乙\n    2. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. 甲\n    1. 乙\n2. ', expectHead: (d) => d.length },
   { name: '带子列表父项 Tab 缩进时整棵子树联动', doc: '1. 甲\n2. 乙\n    1. 子1', cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n        1. 子1', expectHead: (d) => at(d, '乙') },
   { name: '带子列表父项 Shift+Tab 退级时整棵子树联动', doc: '1. 甲\n    1. 乙\n        1. 子1', cursor: (d) => [at(d, '乙')], keys: [['Tab', 8]], expect: '1. 甲\n2. 乙\n    1. 子1', expectHead: (d) => at(d, '乙') },
-  { name: '有序列表第一项按 Tab 不缩进成代码块', doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲')], keys: ['Tab'], expect: '1. 甲\n2. 乙', expectHead: (d) => at(d, '甲') },
+  { name: '有序列表第一项行尾 Tab 写入正文并保留下方编号',
+    doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲') + 1], keys: ['Tab'], expect: '1. 甲\t\n2. 乙', expectHead: (d) => at(d, '\t') + 1 },
+  { name: '有序列表第一项正文中间 Tab 插在光标处',
+    doc: '1. 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '1. 甲\t乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '首个子项首字前连续 Tab 写入制表符且不把正文变成代码块',
+    doc: '- 父项\n\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项')], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '- 父项\n\n  - \u200b\t\t\t子项\n    > 引用', expectHead: (d) => at(d, '子项') },
+  { name: '有序首项首字前 Tab 后退格恢复原文',
+    doc: '1. 甲\n2. 乙', cursor: (d) => [at(d, '甲')], keys: ['Tab', 'Backspace'],
+    expect: '1. 甲\n2. 乙', expectHead: (d) => at(d, '甲') },
+  { name: '正文行首连续 Tab 写入制表符且仍是正文',
+    doc: '甲\n\n正文内容', cursor: (d) => [at(d, '正文')], keys: ['Tab', 'Tab'],
+    expect: '甲\n\n\u200b\t\t正文内容', expectHead: (d) => at(d, '正文') },
+  { name: '正文行首 Tab 后连按退格恢复原文',
+    doc: '正文内容', cursor: (d) => [0], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
+    expect: '正文内容', expectHead: () => 0 },
+  { name: '正文选中文字按 Tab 替换选区，不在行首加空格',
+    doc: '正文内容', cursor: (d) => [at(d, '内容') + 2, at(d, '内容')], keys: ['Tab'],
+    expect: '正文\t', expectHead: (d) => d.length },
+  { name: '正文空行 Tab 只写制表符',
+    doc: '甲\n\n乙', cursor: (d) => [at(d, '\n\n') + 1], keys: ['Tab'],
+    expect: '甲\n\t\n乙', expectHead: (d) => at(d, '\t') + 1 },
+  { name: '列表首项选中文字按 Tab 替换选区',
+    doc: '- 甲乙丙', cursor: (d) => [at(d, '乙'), at(d, '丙')], keys: ['Tab'],
+    expect: '- 甲\t丙', expectHead: (d) => at(d, '丙') },
+  { name: '只有一个空子项时 Tab 在正文插入制表符', doc: '1. 测试\n   1. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 测试\n   1. \t', expectHead: (d) => d.length },
+  { name: '缩进已经是四个空格的空子项也能插入制表符', doc: '1. 测试\n    1. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 测试\n    1. \t', expectHead: (d) => d.length },
+  { name: '有同级前驱的空子项仍然用 Tab 缩进整项', doc: '1. 甲\n    1. 乙\n    2. ', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n        1. ', expectHead: (d) => d.length },
+  { name: '空子项输入制表缩进后 Shift+Tab 提升项的层级', doc: '1. 甲\n   1. ', cursor: (d) => [d.length], keys: ['Tab', ['Tab', 8]], expect: '1. 甲\n2. \t', expectHead: (d) => d.length },
+  { name: '有序列表隔空行仍能缩进到前一项', doc: '1. 甲\n\n2. 乙', cursor: (d) => [d.length], keys: ['Tab'], expect: '1. 甲\n\n    1. 乙', expectHead: (d) => d.length },
+  { name: '隔空行的孙项反向 Tab 只退一级并续号', doc: '1. 甲\n   1. 乙\n\n       1. 丙', cursor: (d) => [d.length], keys: [['Tab', 8]], expect: '1. 甲\n   1. 乙\n\n   2. 丙', expectHead: (d) => d.length },
+  { name: '无序列表隔空行仍能缩进到前一项', doc: '- 甲\n\n- 乙', cursor: (d) => [d.length], keys: ['Tab'], expect: '- 甲\n\n  - 乙', expectHead: (d) => d.length },
+  { name: '无序子项行尾连续 Tab 不把父项的数字续行当成上级',
+    doc: '- 父项\n  3. 普通数字\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项') + 2], keys: ['Tab', 'Tab', 'Tab'],
+    expect: '- 父项\n  3. 普通数字\n  - 子项\t\t\t\n    > 引用', expectHead: (d) => at(d, '子项') + 5 },
+  { name: '多选有序子项 Tab 不把父项的数字续行当成上级',
+    doc: '- 父项\n  3. 普通数字\n  1. 子甲\n  2. 子乙\n     > 引用',
+    cursor: (d) => [at(d, '子甲'), at(d, '子乙') + 2], keys: ['Tab'],
+    expect: '- 父项\n  3. 普通数字\n  1. 子甲\n  2. 子乙\n     > 引用', expectHead: (d) => at(d, '子乙') + 2 },
+  { name: '同级前项带数字续行时 Tab 仍随子项移动内层引用',
+    doc: '- 父项\n  - 兄项\n    3. 普通数字\n  - 子项\n    > 引用', cursor: (d) => [at(d, '子项') + 2], keys: ['Tab'],
+    expect: '- 父项\n  - 兄项\n    3. 普通数字\n    - 子项\n      > 引用', expectHead: (d) => at(d, '子项') + 2 },
+  { name: '无序空子项的 Tab 保持外层引用', doc: '> > - 甲\n> >   - ', cursor: (d) => [d.length], keys: ['Tab', 'Tab', 'Tab'], expect: '> > - 甲\n> >   - \t\t\t', expectHead: (d) => d.length },
   { name: '多行选区按 Tab 批量缩进且不删选区变制表符', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙'), d.length], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n    2. 丙' },
+  { name: '多选 Tab 保留选区内的独立段落和列表', doc: '1. 甲\n2. 乙\n\n正文\n\n- 丙',
+    cursor: (d) => [at(d, '乙'), d.length], keys: ['Tab'], expect: '1. 甲\n    1. 乙\n\n正文\n\n- 丙' },
+  { name: '多选 Shift+Tab 按真实父项退一级，保留子项内引用的缩进', doc: '100. 父\n     - 子甲\n       > 引文\n     - 子乙',
+    cursor: (d) => [at(d, '子甲'), d.length], keys: [['Tab', 8]], expect: '100. 父\n- 子甲\n  > 引文\n- 子乙' },
   { name: '有序列表 Shift+Enter 项内软换行对齐正文', doc: '1. 甲', cursor: (d) => [d.length], keys: [['Enter', 8]], expect: '1. 甲\n   ', expectHead: (d) => d.length },
   { name: '圆括号有序列表 1) 续行保持圆括号', doc: '1) 甲\n2) 乙', cursor: (d) => [d.length], keys: ['Enter'], expect: '1) 甲\n2) 乙\n3) ', expectHead: (d) => d.length },
   // 光标导航守护：Home / ArrowLeft / ArrowRight 绝不落进 `1.` 内部或左边
@@ -209,11 +338,71 @@ const scenarios = [
   { name: '退出列表顶格打字后再回车不补缩进', doc: '- 甲\n普通段落', cursor: (d) => [d.length], keys: ['Enter'], expect: '- 甲\n普通段落\n', expectHead: (d) => d.length },
   // 引用套列表（2026-11-11）：Tab / Shift+Tab / 退格 / 空行退出都必须认行首 `> `
   { name: '引用内列表 Tab 缩进落在 > 后不炸代码块', doc: '> - 甲\n> - 乙', cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '> - 甲\n>   - 乙', expectHead: (d) => at(d, '乙') },
+  { name: '松散列表 Tab 移动整段内层引用', doc: '- 甲\n\n- > 乙\n  > 丙\n  >\n  > 丁',
+    cursor: (d) => [at(d, '乙')], keys: ['Tab'], expect: '- 甲\n\n  - > 乙\n    > 丙\n    >\n    > 丁', expectHead: (d) => at(d, '乙') },
+  { name: '外层引用内多行 Tab 移动列表项及未选完的内层引用', doc: '> - 甲\n> - > 乙\n>   > 丙\n>   > 丁',
+    cursor: (d) => [at(d, '乙'), at(d, '丙')], keys: ['Tab'], expect: '> - 甲\n>   - > 乙\n>     > 丙\n>     > 丁' },
+  { name: 'Shift+Tab 将内层引用随列表退一层', doc: '- 甲\n\n  - > 乙\n    > 丙',
+    cursor: (d) => [at(d, '乙')], keys: [['Tab', 8]], expect: '- 甲\n\n- > 乙\n  > 丙', expectHead: (d) => at(d, '乙') },
+  { name: '同行有序列表中的引用回车新起引用段落', doc: '1. > 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Enter'],
+    expect: '1. > 甲\n   >\n   > 乙\n2. 丙', expectHead: (d) => at(d, '乙') },
   { name: '引用内二级列表 Shift+Tab 退回一级', doc: '> - 甲\n>   - 乙', cursor: (d) => [at(d, '乙')], keys: [['Tab', 8]], expect: '> - 甲\n> - 乙', expectHead: (d) => at(d, '乙') },
+  // Shift+Tab 按结构退出容器（2026-12-01）：每按一次只剥掉光标所在块最里面的一层容器。
+  { name: 'Shift+Tab 列表里的引用先退出列表', doc: '- 第1层\n  > 引用', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8]], expect: '- 第1层\n> 引用' },
+  { name: 'Shift+Tab 退出列表的引用再按一次去掉引用，和上一项隔开', doc: '- 第1层\n  > 引用', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8], ['Tab', 8]], expect: '- 第1层\n\n引用' },
+  { name: 'Shift+Tab 二层列表里的引用逐层退出', doc: '- 一\n  - 二\n    > 引用', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8]], expect: '- 一\n  - 二\n  > 引用' },
+  { name: 'Shift+Tab 二层列表里的引用退到顶层', doc: '- 一\n  - 二\n    > 引用', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8], ['Tab', 8]], expect: '- 一\n  - 二\n> 引用' },
+  { name: 'Shift+Tab 二层列表里的引用最后去掉引用', doc: '- 一\n  - 二\n    > 引用', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8], ['Tab', 8], ['Tab', 8]], expect: '- 一\n  - 二\n\n引用' },
+  { name: 'Shift+Tab 引用里列表中的引用退出列表仍在外层引用里', doc: '> - 引用里的列表\n>\n>   > 内引', cursor: (d) => [at(d, '内引') + 2], keys: [['Tab', 8]], expect: '> - 引用里的列表\n>\n> > 内引' },
+  { name: 'Shift+Tab 引用里列表中的引用逐层去掉引用', doc: '> - 引用里的列表\n>\n>   > 内引', cursor: (d) => [at(d, '内引') + 2], keys: [['Tab', 8], ['Tab', 8], ['Tab', 8]], expect: '> - 引用里的列表\n\n内引' },
+  { name: 'Shift+Tab 整块引用一起退出列表', doc: '- 第1层列表项\n  > 外层\n  >\n  > > 内层\n  >\n  > 末段', cursor: (d) => [at(d, '内层') + 2], keys: [['Tab', 8]], expect: '- 第1层列表项\n> 外层\n>\n> > 内层\n>\n> 末段' },
+  { name: 'Shift+Tab 嵌套引用每次只退一层', doc: '- 第1层列表项\n  > 外层\n  >\n  > > 内层\n  >\n  > 末段', cursor: (d) => [at(d, '内层') + 2], keys: [['Tab', 8], ['Tab', 8], ['Tab', 8]], expect: '- 第1层列表项\n> 外层\n\n内层\n\n> 末段' },
+  { name: 'Shift+Tab 引用之后同一项的内容随引用移出', doc: '- 一项\n  > 引用\n\n  引用后的段落\n- 二项', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8]], expect: '- 一项\n> 引用\n\n引用后的段落\n\n- 二项' },
+  { name: 'Shift+Tab 二层项的引用落在该项之后、后续同级项之前', doc: '- 一层\n  - 二层甲\n    > 引用\n  - 二层乙', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8]], expect: '- 一层\n  - 二层甲\n  > 引用\n\n  - 二层乙' },
+  { name: 'Shift+Tab 二层项的引用退出外层时后续同级项跟着出来', doc: '- 一层\n  - 二层甲\n    > 引用\n  - 二层乙', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8], ['Tab', 8]], expect: '- 一层\n  - 二层甲\n> 引用\n\n- 二层乙' },
+  { name: 'Shift+Tab 引用中间一段移出，引用断成两块', doc: '> 第一段\n>\n> 中间段\n>\n> 最后段', cursor: (d) => [at(d, '中间段') + 3], keys: [['Tab', 8]], expect: '> 第一段\n\n中间段\n\n> 最后段' },
+  { name: 'Shift+Tab 引用第一段移出', doc: '> 第一段\n>\n> 中间段', cursor: (d) => [at(d, '第一段') + 3], keys: [['Tab', 8]], expect: '第一段\n\n> 中间段' },
+  { name: 'Shift+Tab 软换行的整段一起移出引用', doc: '> 软1\n> 软2\n> 软3', cursor: (d) => [at(d, '软2') + 2], keys: [['Tab', 8]], expect: '软1\n软2\n软3' },
+  { name: 'Shift+Tab 两层引用只退最内层', doc: '> 外\n>\n> > 内\n>\n> 尾', cursor: (d) => [at(d, '内') + 1], keys: [['Tab', 8]], expect: '> 外\n>\n> 内\n>\n> 尾' },
+  { name: 'Shift+Tab 移到顶层的段落再按不变', doc: '> 段', cursor: (d) => [at(d, '段') + 1], keys: [['Tab', 8], ['Tab', 8]], expect: '段' },
+  { name: 'Shift+Tab 顶层列表中间项变成段落，列表拆成两张', doc: '- 甲\n- 乙\n- 丙', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8]], expect: '- 甲\n\n乙\n\n- 丙' },
+  { name: 'Shift+Tab 顶层列表首项变成段落', doc: '- 甲\n- 乙', cursor: (d) => [at(d, '甲') + 1], keys: [['Tab', 8]], expect: '甲\n\n- 乙' },
+  { name: 'Shift+Tab 顶层待办项变成段落', doc: '- [ ] 甲', cursor: (d) => [at(d, '甲') + 1], keys: [['Tab', 8]], expect: '甲' },
+  { name: 'Shift+Tab 引用里的顶层列表项变成引用段落', doc: '> - 第一项\n> - 第二项', cursor: (d) => [at(d, '第二项') + 3], keys: [['Tab', 8]], expect: '> - 第一项\n>\n> 第二项' },
+  { name: 'Shift+Tab 引用里列表项变成段落后再移出引用', doc: '> - 第一项\n> - 第二项', cursor: (d) => [at(d, '第二项') + 3], keys: [['Tab', 8], ['Tab', 8]], expect: '> - 第一项\n\n第二项' },
+  { name: 'Shift+Tab 引用里列表项的内层引用随项一起出来', doc: '> - 引用里的列表\n>\n>   > 内引', cursor: (d) => [at(d, '引用里的列表') + 6], keys: [['Tab', 8]], expect: '> 引用里的列表\n>\n> > 内引' },
+  { name: 'Shift+Tab 列表项挂的代码块随项一起退出', doc: '- 一层\n\n  ```js\n  const a = 1\n  ```\n\n- 下一项', cursor: (d) => [at(d, '一层') + 2], keys: [['Tab', 8]], expect: '一层\n\n```js\nconst a = 1\n```\n\n- 下一项' },
+  { name: 'Shift+Tab 列表项挂的引用和子列表随项一起退出', doc: '- 一层\n  > 引用\n  - 子项\n- 下一项', cursor: (d) => [at(d, '一层') + 2], keys: [['Tab', 8]], expect: '一层\n> 引用\n- 子项\n\n- 下一项' },
+  { name: 'Shift+Tab 以围栏开头的列表项去掉标记，代码块整块退出', doc: '- ```js\n  // 代码\n  ```\n- 下一项', cursor: (d) => [at(d, '```js') + 5], keys: [['Tab', 8]], expect: '```js\n// 代码\n```\n\n- 下一项' },
+  { name: 'Shift+Tab 列表里引用中的列表项先变成段落', doc: '- 第1层列表项\n  > 前段\n  >\n  > - 甲\n  > - 乙\n  >\n  > 后段', cursor: (d) => [at(d, '甲') + 1], keys: [['Tab', 8]], expect: '- 第1层列表项\n  > 前段\n  >\n  > 甲\n  >\n  > - 乙\n  >\n  > 后段' },
+  { name: 'Shift+Tab 列表里引用中的列表项依次退出列表和引用', doc: '- 第1层列表项\n  > 前段\n  >\n  > - 甲\n  > - 乙\n  >\n  > 后段', cursor: (d) => [at(d, '甲') + 1], keys: [['Tab', 8], ['Tab', 8], ['Tab', 8]], expect: '- 第1层列表项\n> 前段\n\n甲\n\n> - 乙\n>\n> 后段' },
+  { name: 'Shift+Tab 引用里的代码内部不移出引用', doc: '> ```\n> code\n> ```', cursor: (d) => [at(d, 'code') + 4], keys: [['Tab', 8]], expect: '> ```\n> code\n> ```' },
+  { name: 'Shift+Tab 列表里的代码内部不移出列表', doc: '- 甲\n\n  ```\n  code\n  ```', cursor: (d) => [at(d, 'code') + 4], keys: [['Tab', 8]], expect: '- 甲\n\n  ```\n  code\n  ```' },
+  { name: 'Shift+Tab 有序列表中间项变成段落，下半张从 1 起', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8]], expect: '1. 甲\n\n乙\n\n1. 丙' },
+  { name: 'Shift+Tab 有序列表里的引用移出后，后续项从 1 起', doc: '1. 一项\n   > 引用\n2. 二项', cursor: (d) => [at(d, '引用') + 2], keys: [['Tab', 8]], expect: '1. 一项\n> 引用\n\n1. 二项' },
+  { name: 'Shift+Tab 标记同一行的引用是顶层项本身，去掉列表标记', doc: '- > 乙\n- 丙', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8]], expect: '> 乙\n\n- 丙' },
+  { name: 'Shift+Tab 撤销一次回到原样', doc: '> 第一段\n>\n> 中间段\n>\n> 最后段', cursor: (d) => [at(d, '中间段')], keys: [['Tab', 8], ['KeyZ', 4]], expect: '> 第一段\n>\n> 中间段\n>\n> 最后段' },
   { name: '引用内二级列表首字前退格退回一级', doc: '> - 甲\n>   - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n> - 乙', expectHead: (d) => at(d, '乙') },
-  { name: '引用内一级列表首字前退格拆标记保留引用', doc: '> - 甲\n> - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n> 乙', expectHead: (d) => at(d, '乙') },
+  { name: '引用内一级列表首字前退格拆标记保留引用、对齐上一项正文', doc: '> - 甲\n> - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n>   乙', expectHead: (d) => at(d, '乙') },
   { name: '引用内待办方框后退格只拆框保留 > - ', doc: '> - [ ] 甲', cursor: (d) => [at(d, '甲')], keys: ['Backspace'], expect: '> - 甲', expectHead: (d) => at(d, '甲') },
   { name: '引用内空列表项回车退回空引用行', doc: '> - 甲\n> - ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> - 甲\n> ' },
+  { name: '空的第三层引用回车只退出一层', doc: '> > 甲\n> >\n> > > ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> > 甲\n> >\n> > ', expectHead: (d) => d.length },
+  { name: '紧排的嵌套引用回车只删内层标记', doc: '>>甲\n>>\n>> ', cursor: (d) => [d.length], keys: ['Enter'],
+    expect: '>>甲\n>\n> ', expectHead: (d) => d.length },
+  { name: '退出前一个可编辑引用空段保留后一个空段的引用标记', doc: '> 甲\n>\n> \n>\n> \n>\n> 乙',
+    cursor: () => [8], keys: ['Enter', ['KeyZ', process.platform === 'darwin' ? 4 : 2], ['KeyZ', process.platform === 'darwin' ? 12 : 10]],
+    expect: '> 甲\n\n\n\n> \n>\n> 乙', expectHead: () => 5 },
+  { name: '退出列表内空引用保留相邻独立引用的空段', doc: '- 甲\n  > 乙\n  >\n  > \n> \n> 丙',
+    cursor: (d) => [at(d, '  > \n') + 4], keys: ['Enter'], expect: '- 甲\n  > 乙\n\n  \n> \n> 丙',
+    expectHead: (d) => at(d, '  \n') + 2 },
+  { name: '顶格懒续行回车保留列表前可输入的普通空段', doc: '- 甲\n续行\n- 乙', cursor: (d) => [at(d, '续行') + 2],
+    keys: ['Enter'], expect: '- 甲\n续行\n\n\n\n- 乙', expectHead: (d) => at(d, '续行') + 4 },
+  { name: '引用内顶格懒续行回车仍留在引用正文列', doc: '> - 甲\n> 续行\n> - 乙', cursor: (d) => [at(d, '续行') + 2],
+    keys: ['Enter'], expect: '> - 甲\n> 续行\n>\n> \n> - 乙', expectHead: (d) => at(d, '> \n') + 2 },
+  { name: '第三层空子引用退格只退到上一层，保留段落', doc: '> > 甲\n> >\n> > > ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '> > 甲\n> >\n> > ', expectHead: (d) => d.length },
+  { name: '省略标记的两层引用续行回车保留深度', doc: '> > 甲\n乙', cursor: (d) => [d.length], keys: ['Enter'], expect: '> > 甲\n乙\n> >\n> > ', expectHead: (d) => d.length },
+  { name: '列表内空引用回车退出到列表里的续段', doc: '- 甲\n  > 乙\n  > ', cursor: (d) => [d.length], keys: ['Enter'], expect: '- 甲\n  > 乙\n\n  ', expectHead: (d) => d.length },
+  { name: '引用里列表的空子引用退出后仍在列表正文', doc: '> - 甲\n>   > 乙\n>   > ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> - 甲\n>   > 乙\n>\n>   ', expectHead: (d) => d.length },
   { name: '空引用行单次回车直接退出引用', doc: '> 甲\n> ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> 甲\n', expectHead: (d) => d.length }
 ]
 
@@ -282,9 +471,26 @@ async function main() {
       }
       const caret = await headOf()
       const headOk = !s.expectHead || caret === s.expectHead(doc)
-      check(s.name, doc === s.expect && headOk,
+      const anchorOk = !s.expectAnchor || await evaluate(renderer, `${VIEW}.state.selection.main.anchor`) === s.expectAnchor(doc)
+      check(s.name, doc === s.expect && headOk && anchorOk,
         `得到 ${JSON.stringify(doc)} 光标 ${caret}，期望 ${JSON.stringify(s.expect)}${s.expectHead ? ` 光标 ${s.expectHead(doc)}` : ''}`)
     }
+
+    await setDoc('- 甲\n  > 乙\n  > \n> \n> 丙')
+    const quoteOwners = await evaluate(renderer, `(() => {
+      const view = ${VIEW}
+      return [...view.dom.querySelectorAll('.cm-line.cm-md-blockquote')].map(line =>
+        [view.state.doc.lineAt(view.posAtDOM(line)).number, line.classList.contains('cm-md-quote-in-list')])
+    })()`)
+    check('相邻列表内和顶层引用分别保有自己的可编辑空行',
+      JSON.stringify(quoteOwners) === JSON.stringify([[2, true], [3, true], [4, false], [5, false]]), JSON.stringify(quoteOwners))
+
+    // 结构化 Tab 不接手的行（HTML 块等）落到兜底键位：光标处写制表符，不能整行缩进。
+    await setDoc('<div>\n甲乙\n</div>')
+    await setCursor(7)
+    await press(renderer, 'Tab')
+    const fallbackDoc = await docOf()
+    check('HTML 块里 Tab 在光标处写制表符，不整行缩进', fallbackDoc === '<div>\n甲\t乙\n</div>' && await headOf() === 8, JSON.stringify(fallbackDoc))
 
     // 右键要一次跨过整个复选框，不是一格一格挪（含引用内的待办）
     await setDoc('- [ ] 甲')
@@ -315,6 +521,126 @@ async function main() {
 
     // --- 渲染层与 DOM 几何实测（2026-11-20 新增） ---
     const lineClassesOf = () => evaluate(renderer, `[...document.querySelectorAll('#editor .cm-line')].map((l) => l.className)`)
+
+    const caretCoords = () => evaluate(renderer, `(() => {
+      const view = ${VIEW}
+      view.requestMeasure()
+      const rect = view.coordsAtPos(view.state.selection.main.head)
+      return rect && { left: rect.left, top: rect.top }
+    })()`)
+    await setDoc('1. 测试\n2. ')
+    await setCursor((await docOf()).length)
+    const beforeBackspace = await caretCoords()
+    await press(renderer, 'Backspace')
+    const afterBackspace = await caretCoords()
+    check('空项退格后的续段保留横向落点和同一个视觉行位',
+      !!beforeBackspace && !!afterBackspace && Math.abs(afterBackspace.left - beforeBackspace.left) < 2 &&
+        afterBackspace.top >= beforeBackspace.top && afterBackspace.top - beforeBackspace.top < 14,
+      JSON.stringify({ beforeBackspace, afterBackspace }))
+    await renderer.send('Input.insertText', { text: '新' })
+    check('退格后直接输入仍属于上一列表项', (await docOf()) === '1. 测试\n\n   新', await docOf())
+    await setDoc('> - 甲\n>   > 乙\n>   > ')
+    await setCursor((await docOf()).length)
+    await press(renderer, 'Enter')
+    const quoteExitHead = await headOf()
+    const quoteExitBlank = await caretCoords()
+    await renderer.send('Input.insertText', { text: '续文' })
+    await setCursor(quoteExitHead)
+    const quoteExitText = await caretCoords()
+    check('退出引用到带外层引用的列表时，输入前后的正文起点一致',
+      (await docOf()) === '> - 甲\n>   > 乙\n>\n>   续文' && !!quoteExitBlank && !!quoteExitText &&
+      Math.abs(quoteExitBlank.left - quoteExitText.left) < 2 && quoteExitBlank.top === quoteExitText.top,
+      JSON.stringify({ quoteExitBlank, quoteExitText }))
+    await setDoc('')
+    await renderer.send('Input.insertText', { text: '    7. 甲\n    9. 乙' })
+    check('一次输入缩进代码不会触发自动编号', (await docOf()) === '    7. 甲\n    9. 乙', await docOf())
+
+    const emptyChild = '\n1. 测试\n   1. '
+    await setDoc(emptyChild)
+    await setCursor(emptyChild.length)
+    let beforeTab = await caretCoords()
+    for (let count = 1; count <= 3; count++) {
+      await press(renderer, 'Tab')
+      const afterTab = await caretCoords()
+      const doc = await docOf()
+      const head = await headOf()
+      const classes = (await lineClassesOf()).at(-1)
+      check(`空子项第 ${count} 次按 Tab 写入制表符，光标沿原行右移`,
+        doc === emptyChild + '\t'.repeat(count) && head === doc.length &&
+        !!beforeTab && !!afterTab && afterTab.left > beforeTab.left && afterTab.top === beforeTab.top &&
+        classes?.includes('cm-md-li-1') && !classes.includes('codeblock'),
+        JSON.stringify({ doc, head, beforeTab, afterTab, classes }))
+      beforeTab = afterTab
+    }
+
+    for (const [kind, sample] of [
+      ['无序', '- 父项\n\n  - 子项\n    > 引用'],
+      ['有序', '1. 父项\n\n   1. 子项\n      > 引用'],
+    ]) {
+      for (const word of ['父项', '子项']) {
+        const end = at(sample, word) + word.length
+        await setDoc(sample)
+        await setCursor(end)
+        const classes = await lineClassesOf()
+        let previousCaret = await caretCoords()
+        for (let count = 1; count <= 3; count++) {
+          await press(renderer, 'Tab')
+          const caret = await caretCoords()
+          const doc = await docOf()
+          const head = await headOf()
+          check(`${kind}${word}行尾第 ${count} 次 Tab 写入正文，保留列表和引用层级`,
+            doc === sample.slice(0, end) + '\t'.repeat(count) + sample.slice(end) && head === end + count &&
+            !!caret && !!previousCaret && caret.left > previousCaret.left && caret.top === previousCaret.top &&
+            JSON.stringify(await lineClassesOf()) === JSON.stringify(classes),
+            JSON.stringify({ doc, head, caret, previousCaret }))
+          previousCaret = caret
+        }
+      }
+    }
+
+    const themeClass = await evaluate(renderer, 'document.body.className')
+    for (const theme of ['elegant', 'dark']) {
+      await evaluate(renderer, `document.body.className = 'theme-${theme}'`)
+      for (const fixture of [
+        { source: '> > 内层引用\n> >\n> > 内层第二段\n> >\n> > > ', tail: '' },
+        { source: '>> 内层引用\n>>\n>>>', tail: '' },
+        { source: '> 甲\n> >', tail: '>' },
+        { source: '> > 甲\n> > 正文 > 后面', tail: '正文 > 后面' },
+      ]) {
+        await setDoc(fixture.source)
+        const tail = await evaluate(renderer, `document.querySelector('#editor .cm-line:last-child')?.textContent.trim()`)
+        check(`${theme} 主题引用最后一行按语法渲染 ${JSON.stringify(fixture.source)}`,
+          tail === fixture.tail && (await docOf()) === fixture.source,
+          `显示 ${JSON.stringify(tail)}，期望 ${JSON.stringify(fixture.tail)}`)
+      }
+    }
+    await evaluate(renderer, `document.body.className = ${JSON.stringify(themeClass)}`)
+
+    const quoteGeometry = () => evaluate(renderer, `[...document.querySelectorAll('#editor .cm-line')].flatMap(line => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent.search(/[甲乙]/)
+        if (at < 0) continue
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + 1)
+        // 代码行比的是深色底的左边：代码文字在底色里还要再留一格
+        const box = line.classList.contains('cm-md-codeblock')
+          ? line.getBoundingClientRect().left + parseFloat(getComputedStyle(line).borderLeftWidth) + parseFloat(getComputedStyle(line, '::after').left)
+          : null
+        return [{ left: box ?? range.getBoundingClientRect().left, text: line.textContent }]
+      }
+      return []
+    })`)
+    for (const [name, source, aligned] of [
+      ['引用的多余分隔空格不改变正文起点', '> > 甲\n>   > 乙', true],
+      ['列表里的引用正文在列表正文右侧', '- 甲\n\n  > 乙', false],
+      ['三层引用里代码块的底色与同层正文对齐', '> > > 甲\n> > >\n> > > \`\`\`\n> > > 乙\n> > > \`\`\`', true],
+    ]) {
+      await setDoc(source)
+      const rows = await quoteGeometry()
+      check(name, rows.length === 2 && (aligned ? Math.abs(rows[1].left - rows[0].left) < 2 : rows[1].left > rows[0].left), JSON.stringify(rows))
+    }
 
     // 1. 普通文字下面敲 `1. `（尚未打字），空格落下那一瞬间立刻出现列表格式 `.cm-md-li-0`
     await setDoc('测试\n1.')
@@ -482,16 +808,84 @@ async function main() {
       const paraLeft = v.coordsAtPos(0)?.left ?? null
       const caretPos = v.state.selection.main.head
       const caretLeft = v.coordsAtPos(caretPos)?.left ?? null
-      const lineIdx = v.state.doc.lineAt(caretPos).number - 1
-      const lineCls = [...document.querySelectorAll('#editor .cm-line')][lineIdx]?.className ?? ''
+      // 段落排版会把分隔空行并进相邻行，不能按行号数 .cm-line。
+      const at = v.domAtPos(caretPos).node
+      const lineCls = (at.nodeType === 1 ? at : at.parentElement)?.closest('.cm-line')?.className ?? ''
       return JSON.stringify({ paraLeft, caretLeft, lineCls })
     })()`))
+    // 后面隔空行还有一项：退出留下的空行补成三行、光标在中间，才是看得见的空段（见 paragraph-layout）。
     check('退出列表后空行不残留列表缩进且光标立刻对齐正文左缘',
+      (await docOf()) === '新增付费用户\n\n1. 测试\n2. 测试\n\n\n\n8. 甲' &&
       emptyLineGeom.paraLeft !== null &&
       emptyLineGeom.caretLeft !== null &&
       (!emptyLineGeom.lineCls.includes('cm-md-li') || emptyLineGeom.lineCls.includes('cm-md-li-blank')) &&
       Math.abs(emptyLineGeom.caretLeft - emptyLineGeom.paraLeft) <= 1,
       JSON.stringify(emptyLineGeom))
+
+    for (const [text, first, body] of [
+      ['> - 引用里的列表项\n>   续段', '列表项', '续段'],
+      ['- 列表项\n  续段', '列表项', '续段'],
+      ['> 引用第一行\n> 引用第二行', '第一行', '引用第二行'],
+      ['- 列表项\n- [ ] 待办', '列表项', '待办'],
+    ]) {
+      await setDoc(text)
+      const end = at(text, first) + first.length
+      const start = at(text, body)
+      await setCursor(end)
+      await press(renderer, 'ArrowRight')
+      const right = await headOf()
+      await press(renderer, 'ArrowLeft')
+      const left = await headOf()
+      await press(renderer, 'ArrowRight')
+      await press(renderer, 'ArrowRight')
+      await press(renderer, 'Home')
+      const home = await headOf()
+      const [x, y] = await evaluate(renderer, `(() => {
+        const view = ${VIEW}
+        const rect = view.coordsAtPos(${start}, 1)
+        return [view.contentDOM.getBoundingClientRect().left + 2, (rect.top + rect.bottom) / 2]
+      })()`)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await renderer.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+      }
+      const click = await headOf()
+      check('左右键、Home 和行左点击跨过结构前缀 ' + body,
+        right === start && left === end && home === start && click === start,
+        JSON.stringify({ text, right, left, home, click, start, end }))
+      if (body !== '待办') {
+        await press(renderer, 'Backspace')
+        check('续行开头一次退格接回上一行 ' + text,
+          (await docOf()) === text.slice(0, end) + text.slice(start) && await headOf() === end, await docOf())
+      }
+    }
+
+    const split = '1. 测试'
+    await setDoc(split)
+    await setCursor(at(split, '试'))
+    for (const key of ['Enter', 'Backspace', 'Backspace']) await press(renderer, key)
+    const tabs = []
+    for (let n = 0; n < 3; n++) {
+      await press(renderer, 'Tab')
+      tabs.push(await evaluate(renderer, `(() => {
+        const view = ${VIEW}
+        return view.coordsAtPos(view.state.selection.main.head, 1).left
+      })()`))
+    }
+    check('拆掉序号后每次 Tab 都继续向右移动',
+      (await docOf()) === '1. 测\n       试' && tabs[0] < tabs[1] && tabs[1] < tabs[2],
+      JSON.stringify({ tabs, text: await docOf() }))
+
+    await setDoc('> > 内层引用\n> >\n> > 内层第二段\n>\n> 外层末段')
+    const quoteLines = await evaluate(renderer, `[...document.querySelectorAll('.cm-line.cm-md-blockquote')]
+      .filter(line => line.textContent.trim())
+      .map(line => ({
+        text: line.textContent.trim(),
+        inset: parseFloat(getComputedStyle(line).paddingLeft),
+        rails: getComputedStyle(line, '::before').backgroundSize,
+      }))`)
+    check('内层引用的两段都缩进并显示第二条竖线', quoteLines.length === 3
+      && quoteLines[0].inset === quoteLines[1].inset && quoteLines[1].inset > quoteLines[2].inset
+      && quoteLines[0].rails.startsWith('20px'), JSON.stringify(quoteLines))
 
     // 7. 列表项内嵌围栏代码块：在父项后新增同级项时，代码块内编号纹丝不动，外层后续项正常递增
     await setDoc('1. 父项\n    ```\n    8. 代码内A\n    10. 代码内B\n    ```\n2. 下一项')
@@ -547,6 +941,80 @@ async function main() {
     check('粘贴围栏代码块时代码块内编号不被重排器篡改',
       (await docOf()) === '说明\n```\n2. a\n5. b\n```',
       JSON.stringify(await docOf()))
+
+    // 12b. 多行粘贴留在插入点所在的列表、引用和代码块里（走真实的 paste 事件）
+    for (const [name, doc, at, to, text, expected] of [
+      ['列表里的代码块', '- a\n\n  ```\n  x\n  ```', 14, 14, 'l1\n  l2\nl3', '- a\n\n  ```\n  xl1\n    l2\n  l3\n  ```'],
+      ['引用里的代码块', '> ```\n> x\n> ```', 9, 9, 'l1\nl2', '> ```\n> xl1\n> l2\n> ```'],
+      ['列表里引用的代码块', '- a\n\n  > ```\n  > x\n  > ```', 18, 18, 'l1\nl2', '- a\n\n  > ```\n  > xl1\n  > l2\n  > ```'],
+      ['引用里的多段', '> > a', 5, 5, 'p1\n\np2', '> > ap1\n> >\n> > p2'],
+      ['列表项里的多段', '- a\n- b', 3, 3, 'p1\n\np2', '- ap1\n\n  p2\n- b'],
+      ['引用里列表项的多段', '> - a', 5, 5, 'p1\n\np2', '> - ap1\n>\n>   p2'],
+      ['空列表项接替为同级项', '- a\n- ', 6, 6, '- x\n  - y', '- a\n- x\n  - y'],
+      ['列表项末尾粘列表接在后面', '- a\n- b', 3, 3, '- x\n- y', '- a\n- x\n- y\n- b'],
+      ['空引用行粘列表', '> a\n> ', 6, 6, '- x\n  - y', '> a\n> - x\n>   - y'],
+      ['跨行选区替换保留引用', '> 甲乙\n> 丙丁', 3, 8, 'X\nY', '> 甲X\n> Y丁'],
+      ['顶层正文照原样粘贴', '甲', 1, 1, 'x\n\ny', '甲x\n\ny'],
+      ['顶层代码块照原样粘贴', '```\nx\n```', 5, 5, 'l1\nl2', '```\nxl1\nl2\n```'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at, to)
+      await evaluate(renderer, `(() => { const d = new DataTransfer(); d.setData('text/plain', ${JSON.stringify(text)}); ${VIEW}.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`)
+      await sleep(60)
+      const pasted = await docOf()
+      await press(renderer, 'KeyZ', 4)
+      check('粘贴多行留在原容器：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
+    }
+
+    // 12c. 别处复制来的富文本粘贴成 Markdown；没有格式的、代码块里的、ColaMD 自己复制的用纯文本
+    for (const [name, doc, at, text, html, expected] of [
+      ['GitHub 说明文档', '', 0, 'x',
+        '<h2>安装</h2><p>运行 <code>npm i</code> 然后看 <a href="https://a.b/c_(d)">文档</a>。</p><pre lang="bash"><code class="language-bash">npm i\nnpm run dev\n</code></pre><ul><li><input type="checkbox" checked disabled> 完成</li><li><input type="checkbox" disabled> 未完成<ul><li>子项</li></ul></li></ul><blockquote><p>提示</p><ul><li>引用里的项</li></ul></blockquote><table><thead><tr><th>名</th><th>值</th></tr></thead><tbody><tr><td>a|b</td><td><strong>1</strong></td></tr></tbody></table><hr><p><img src="https://a.b/x.png" alt="图"> <img src="data:image/png;base64,AAAA" alt="内嵌"></p>',
+        '## 安装\n\n运行 `npm i` 然后看 [文档](<https://a.b/c_(d)>)。\n\n```bash\nnpm i\nnpm run dev\n```\n\n- [x] 完成\n- [ ] 未完成\n  - 子项\n\n> 提示\n>\n> - 引用里的项\n\n| 名 | 值 |\n| --- | --- |\n| a\\|b | **1** |\n\n---\n\n![图](https://a.b/x.png) 内嵌'],
+      ['Google 文档的样式粗斜体', '', 0, 'x',
+        '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr"><span style="font-weight:700;">粗体</span><span style="font-weight:400;"> 普通 </span><span style="font-style:italic;">斜体</span><span style="text-decoration:line-through;">删除</span></p><ol><li dir="ltr"><p dir="ltr"><span>第一</span></p></li><li dir="ltr"><p dir="ltr"><span>第二</span></p></li></ol></b>',
+        '**粗体** 普通 *斜体*~~删除~~\n\n1. 第一\n2. 第二'],
+      ['Word 的列表段落', '', 0, 'x',
+        '<html><head><style>p.MsoNormal{}</style></head><body><p class=MsoNormal>正文<o:p></o:p></p><p class=MsoListParagraphCxSpFirst style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span>甲<o:p></o:p></p><p class=MsoListParagraphCxSpLast style="mso-list:l0 level2 lfo1"><span style="mso-list:Ignore">o<span>&nbsp;</span></span>乙<o:p></o:p></p></body></html>',
+        '正文\n\n- 甲\n  - 乙'],
+      ['编辑器复制的代码保留空白', '', 0, 'if (a) {\n  b()\n}',
+        '<div style="white-space: pre;"><div><span style="color: #c586c0;">if</span> (a) {</div><div>  <span>b</span>()</div><div>}</div></div>',
+        'if (a) {\n  b()\n}'],
+      ['正文里的 Markdown 字符转义', '', 0, 'x',
+        '<p>1. 不是列表 a*b snake_case _强_ $5 &lt;div&gt; # 号 [注]</p><p># 不是标题</p>',
+        '1\\. 不是列表 a\\*b snake_case \\_强\\_ \\$5 \\<div> # 号 \\[注\\]\n\n\\# 不是标题'],
+      ['换行保留、空白折叠', '', 0, 'x', '<p>第一行<br>第二行\n   多个   空格</p>', '第一行\n第二行 多个 空格'],
+      ['粘进引用补引用标记', '> 引用', 4, 'x', '<p><b>甲</b></p><p>乙</p>', '> 引用**甲**\n>\n> 乙'],
+      ['粘进列表项补缩进', '- 项', 3, 'x', '<p><b>甲</b></p><p>乙</p>', '- 项**甲**\n\n  乙'],
+      ['代码块里用纯文本', '```\nx\n```', 5, 'plain\ntext', '<p><b>粗</b></p>', '```\nxplain\ntext\n```'],
+      ['ColaMD 自己复制的用原文', '', 0, '**原文**', '<meta name="generator" content="ColaMD"><p><strong>原文</strong></p>', '**原文**'],
+      ['只有 HTML 没有纯文本', '', 0, null, '<p>只有<em>HTML</em></p>', '只有*HTML*'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at)
+      await evaluate(renderer, `(() => { const d = new DataTransfer(); ${text === null ? '' : `d.setData('text/plain', ${JSON.stringify(text)});`} d.setData('text/html', ${JSON.stringify(html)}); ${VIEW}.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`)
+      await sleep(60)
+      const pasted = await docOf()
+      await press(renderer, 'KeyZ', 4)
+      check('富文本粘贴：' + name, pasted === expected && await docOf() === doc, JSON.stringify({ pasted, undone: await docOf() }))
+    }
+
+    // 12d. 引用、列表里的代码块：退格和 Delete 接行时连同隐藏的容器前缀一起删
+    for (const [name, doc, at, keyName, expected] of [
+      ['列表代码行首退格接上一行', '- item\n\n  ```py\n  # comment\n  x = 1\n  ```', 30, 'Backspace', '- item\n\n  ```py\n  # commentx = 1\n  ```'],
+      ['引用代码行首退格接上一行', '> ```py\n> # comment\n> x = 1\n> ```', 22, 'Backspace', '> ```py\n> # commentx = 1\n> ```'],
+      ['二层列表代码行首退格接上一行', '- a\n  - b\n\n    ```\n    l1\n    l2\n    ```', 30, 'Backspace', '- a\n  - b\n\n    ```\n    l1l2\n    ```'],
+      ['列表代码空行退格删掉这一行', '- item\n\n  ```py\n  a\n  \n  ```', 22, 'Backspace', '- item\n\n  ```py\n  a\n  ```'],
+      ['列表代码行尾 Delete 接下一行', '- item\n\n  ```py\n  # comment\n  x = 1\n  ```', 27, 'Delete', '- item\n\n  ```py\n  # commentx = 1\n  ```'],
+      ['引用代码行尾 Delete 接下一行', '> ```py\n> # comment\n> x = 1\n> ```', 19, 'Delete', '> ```py\n> # commentx = 1\n> ```'],
+      ['首行代码行首退格不并进开头围栏', '> ```py\n> x = 1\n> ```', 10, 'Backspace', '> ```py\n> x = 1\n> ```'],
+      ['末行代码行尾 Delete 不拆收尾围栏', '> ```py\n> x = 1\n> ```', 15, 'Delete', '> ```py\n> x = 1\n> ```'],
+    ]) {
+      await setDoc(doc)
+      await setCursor(at)
+      await press(renderer, keyName)
+      check('容器代码接行：' + name, (await docOf()) === expected, JSON.stringify(await docOf()))
+    }
 
     // 13. 围栏代码块闭合行之后紧接粘贴/新建有序列表，正常参与重排
     await setDoc('```\ncode\n```')
@@ -644,14 +1112,14 @@ async function main() {
         && (await docOf()) === '说明\n\n-\t\n\n',
       `state=${JSON.stringify(bulletTabState)} doc=${JSON.stringify(await docOf())}`)
 
-    // 21. 引用行 `> 1.` 后按 Tab 插入制表符而非空格，不触发列表格式且回车只续 `> `
+    // 21. 引用行 `> 1.` 后按 Tab 插入制表符而非空格，不触发列表格式；回车按引用段落新起一段，不续号
     await setDoc('> 1.')
     await setCursor(4)
     await press(renderer, 'Tab')
     const quoteAfterNumCls = await evaluate(renderer, `[...document.querySelectorAll('#editor .cm-line')][0]?.className ?? ''`)
     await press(renderer, 'Enter')
     check('引用内 1. 后按 Tab 不触发列表格式且回车只续引用',
-      (await docOf()) === '> 1.\t\n> ' && !quoteAfterNumCls.includes('cm-md-li'),
+      (await docOf()) === '> 1.\t\n>\n> ' && !quoteAfterNumCls.includes('cm-md-li'),
       `doc=${JSON.stringify(await docOf())} cls=${JSON.stringify(quoteAfterNumCls)}`)
 
     // 22. 双击隔空行后有序列表的 `1.` 选中数字，改回 `2` 后同组顺延为 `2. 乙 / 3. 丙`
@@ -724,18 +1192,19 @@ async function main() {
         && Math.abs(contGeom.contLeft - contGeom.firstLeft) <= 8,
       `doc=${JSON.stringify(afterContTab)} geom=${JSON.stringify(contGeom)}`)
 
-    // 24. 列表续行按 Shift+Tab 或行首退格一次退回顶格（不卡 2 空格）
+    // 24. 列表续行按 Shift+Tab 退回顶格，行首退格接回上一行
     await press(renderer, 'Tab', 8) // Shift+Tab
     const afterContShiftTab = await docOf()
     await press(renderer, 'Tab')
     await press(renderer, 'Backspace')
     const afterContBackspace = await docOf()
-    check('列表续行按 Shift+Tab 与行首退格均一次干净退回顶格',
+    check('列表续行按 Shift+Tab 退回顶格，行首退格一次接回',
       afterContShiftTab === '1. 甲\n新内容\n1. 乙\n2. 丙'
-        && afterContBackspace === '1. 甲\n新内容\n1. 乙\n2. 丙',
+        && afterContBackspace === '1. 甲新内容\n2. 乙\n3. 丙',
       `shiftTab=${JSON.stringify(afterContShiftTab)} backspace=${JSON.stringify(afterContBackspace)}`)
 
-    // 25. 嵌套子列表中间插普通行：Tab 逐级对齐并接回子项与外层编号，Shift+Tab 逐级退回顶格
+    // 25. 嵌套子列表中间插普通行：紧挨着子项的行不论缩进几格都接在子项的段落里（懒续行），
+    // Tab 一次对齐子项正文并接回编号，再按继续缩进。Shift+Tab 逐级退回。
     const nestedContDoc = '1. 甲\n    1. 子一\n新内容\n    1. 子二\n1. 乙'
     await setDoc(nestedContDoc)
     await setCursor(nestedContDoc.indexOf('新内容'))
@@ -748,11 +1217,111 @@ async function main() {
     await press(renderer, 'Tab', 8)
     const nestedShift2 = await docOf()
     check('嵌套列表中间普通行 Tab/Shift+Tab 逐级对齐并恢复编号',
-      nestedTab1 === '1. 甲\n    1. 子一\n   新内容\n    2. 子二\n2. 乙'
-        && nestedTab2 === '1. 甲\n    1. 子一\n       新内容\n    2. 子二\n2. 乙'
-        && nestedShift1 === '1. 甲\n    1. 子一\n   新内容\n    2. 子二\n2. 乙'
-        && nestedShift2 === '1. 甲\n    1. 子一\n新内容\n    1. 子二\n1. 乙',
+      nestedTab1 === '1. 甲\n    1. 子一\n       新内容\n    2. 子二\n2. 乙'
+        && nestedTab2 === '1. 甲\n    1. 子一\n         新内容\n    2. 子二\n2. 乙'
+        && nestedShift1 === nestedTab1
+        && nestedShift2 === nestedContDoc,
       JSON.stringify({ nestedTab1, nestedTab2, nestedShift1, nestedShift2 }))
+
+    // 26. 列表第一行正文、长句折行、项内续行从同一个位置开始：圆点、序号、两位序号、待办、嵌套、引用里。
+    const long = '长'.repeat(120)
+    const alignDoc = [`- 圆${long}`, '  圆续', '', '甲', '', `1. 序${long}`, '   序续', '', '乙', '',
+      `9. 九${long}`, '10. 十', '    十续', '', '丙', '', `- [ ] 待${long}`, '  待续', '', '丁', '',
+      '1. 外', `   - 内${long}`, '     内续', '', '戊', '', `> - 引${long}`, '>   引续'].join('\n')
+    await setDoc(alignDoc)
+    await setCursor(alignDoc.indexOf('甲'))
+    await sleep(200)
+    const align = JSON.parse(await evaluate(renderer, `(() => {
+      const v = ${VIEW}
+      const left = (pos) => Math.round(v.coordsAtPos(pos, 1).left)
+      const doc = v.state.doc.toString()
+      const wrap = (from) => { const top = v.coordsAtPos(from, 1).top; for (let p = from + 1; p < from + 200; p++) { const c = v.coordsAtPos(p, 1); if (c.top > top + 5) return Math.round(c.left) } return null }
+      // 每组：第一行首字、它折到第二行的首字、续行首字（以及同一列表另一项的首字）。
+      const group = (first, cont, more = []) => {
+        const at = doc.indexOf(first)
+        return [left(at), wrap(at), left(doc.indexOf(cont)), ...more.map(t => left(doc.indexOf(t)))]
+      }
+      return JSON.stringify({
+        bullet: group('圆长', '圆续'), ordered: group('序长', '序续'), wide: group('九长', '十续', ['十\\n']),
+        task: group('待长', '待续'), nested: group('内长', '内续'), quoted: group('引长', '引续'),
+      })
+    })()`))
+    for (const [name, xs] of Object.entries(align)) {
+      check(`列表首行正文、折行、续行对齐：${name}`, xs.every(x => x !== null && Math.abs(x - xs[0]) <= 1), JSON.stringify(xs))
+    }
+
+    const guardedQuote = '> > 引用'
+    await setDoc(guardedQuote)
+    await setCursor(at(guardedQuote, '引用'))
+    const beforeQuoteTab = await caretCoords()
+    await press(renderer, 'Tab')
+    const afterQuoteTab = await caretCoords()
+    const quoteState = await evaluate(renderer, `(() => {
+      const line = document.querySelector('#editor .cm-line')
+      return [line?.className, line?.dataset.quotePath, line?.textContent]
+    })()`)
+    check('引用首字前 Tab 的保护字符不可见，光标右移且保留两层引用',
+      !!beforeQuoteTab && !!afterQuoteTab && afterQuoteTab.left > beforeQuoteTab.left &&
+      afterQuoteTab.top === beforeQuoteTab.top && !quoteState[0].includes('cm-md-codeblock') &&
+      JSON.parse(quoteState[1] ?? '[]').length === 2 && !quoteState[2].includes('\u200b'),
+      JSON.stringify({ beforeQuoteTab, afterQuoteTab, quoteState }))
+
+    const sourceDoc = 'first\nsecond\nthird'
+    await setDoc(sourceDoc)
+    await setCursor(at(sourceDoc, 'second') + 3)
+    await evaluate(renderer, "document.getElementById('source-toggle-btn').click()")
+    const source = "document.getElementById('source-editor')"
+    const sourceState = () => evaluate(renderer, `(() => {
+      const s = ${source}
+      return { value: s.value, start: s.selectionStart, end: s.selectionEnd,
+        direction: s.selectionDirection, focused: document.activeElement === s }
+    })()`)
+    await press(renderer, 'Tab')
+    const inserted = await sourceState()
+    check('源码单光标 Tab 写入真实制表符并保留焦点',
+      inserted.value === 'first\nsec\tond\nthird' && inserted.start === 10 && inserted.end === 10 && inserted.focused,
+      JSON.stringify(inserted))
+    // 离屏的 CDP 按键不会调用系统编辑菜单。直接读取浏览器原生撤销栈。
+    const didUndo = await evaluate(renderer, "document.execCommand('undo')")
+    const undone = await sourceState()
+    check('源码 Tab 进入文本框原生撤销栈', didUndo && undone.value === sourceDoc, JSON.stringify(undone))
+
+    await evaluate(renderer, `${source}.setSelectionRange(0, ${at(sourceDoc, 'third')}, 'backward')`)
+    await press(renderer, 'Tab')
+    const indented = await sourceState()
+    check('源码多选 Tab 缩进所选行并保留反向选区',
+      indented.value === '  first\n  second\nthird' && indented.start === 2 &&
+      indented.end === at(indented.value, 'third') && indented.direction === 'backward' && indented.focused,
+      JSON.stringify(indented))
+    await press(renderer, 'Tab', 8)
+    const outdented = await sourceState()
+    check('源码 Shift+Tab 整批退缩进并保留反向选区',
+      outdented.value === sourceDoc && outdented.start === 0 && outdented.end === at(sourceDoc, 'third') &&
+      outdented.direction === 'backward', JSON.stringify(outdented))
+    await evaluate(renderer, `${source}.setSelectionRange(0, 0)`)
+    await press(renderer, 'Tab')
+    await press(renderer, 'Tab', 8)
+    const leadingTab = await sourceState()
+    check('源码行首单个 Tab 可用一次 Shift+Tab 完整退回',
+      leadingTab.value === sourceDoc && leadingTab.start === 0 && leadingTab.end === 0 && leadingTab.focused,
+      JSON.stringify(leadingTab))
+    await press(renderer, 'Escape')
+    await press(renderer, 'Tab')
+    const afterEscape = await sourceState()
+    check('按过 Escape 后 Tab 仍然编辑源码', afterEscape.value === '\t' + sourceDoc && afterEscape.focused, JSON.stringify(afterEscape))
+    const sourceTab = await evaluate(renderer, "document.querySelector('.tab-entry.active').dataset.tabId")
+    const activeTabId = () => evaluate(renderer, "document.querySelector('.tab-entry.active').dataset.tabId")
+    await evaluate(renderer, "document.querySelector('.tab-new-btn').click()")
+    for (let n = 0; n < 60 && await activeTabId() === sourceTab; n++) await sleep(50)
+    const switchedAway = await activeTabId() !== sourceTab
+    await evaluate(renderer, `document.querySelector('[data-tab-id="'+${JSON.stringify(sourceTab)}+'"]').click()`)
+    for (let n = 0; n < 60 && await activeTabId() !== sourceTab; n++) await sleep(50)
+    const restored = await sourceState()
+    check('切回源码标签时焦点恢复到文本框', switchedAway && restored.value === afterEscape.value && restored.focused, JSON.stringify(restored))
+    await evaluate(renderer, `${source}.setSelectionRange(0, 0)`)
+    await press(renderer, 'Tab')
+    const afterRestore = await sourceState()
+    check('切回源码标签后的第一个 Tab 写入原文', afterRestore.value === '\t\t' + sourceDoc && afterRestore.focused, JSON.stringify(afterRestore))
 
     reportChecks()
   } finally {

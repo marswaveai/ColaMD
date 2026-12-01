@@ -66,7 +66,7 @@ text as text and draws the formatting on top of it, so there are no `<h1>` or
 #editor .cm-content { font-family: Georgia, serif; }
 #editor .cm-content .cm-md-inlinecode { color: #c44b2b; }
 #editor .cm-content .cm-md-atxheading1 { letter-spacing: -0.01em; }
-#editor .cm-content .cm-md-codeblock { background: #2c2c2c; color: #e0dcd7; }
+#editor .cm-content .cm-md-codeblock { --code-block-bg: #2c2c2c; color: #e0dcd7; }
 ```
 
 The hooks available are:
@@ -78,7 +78,7 @@ The hooks available are:
 | `.cm-md-strong`, `.cm-md-em`, `.cm-md-strike`, `.cm-md-inlinecode`, `.cm-md-highlight` | Inline spans |
 | `.cm-md-link`, `.cm-md-url` | Link text and the address behind it |
 | `.cm-md-blockquote` | Quote lines |
-| `.cm-md-codeblock` | Code block lines (the first and last also carry `-first` / `-last`, which is where the rounding goes) |
+| `.cm-md-codeblock` | Code block lines (the first and last also carry `-first` / `-last`, which is where the rounding goes). The box is drawn behind the line from the text column of the list or quote the block sits in, so colour it with `--code-block-bg` rather than `background` |
 | `.cm-md-table-header .cm-md-table-cell`, `.cm-md-table-row:not(.cm-md-table-header) .cm-md-table-cell` | Table cells |
 | `.cm-md-hr` | Horizontal rule |
 | `.cm-md-li-0` ... `.cm-md-li-6` | List indentation by depth |

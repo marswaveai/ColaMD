@@ -11,9 +11,8 @@
 // 撑出来而不是 margin：margin 正是打印排版在分页处允许丢掉的东西，padding 又会把块自己
 // 的底色一起带走。
 
-import { PAGE_CLASS_PREFIX, PAGE_START_CLASS } from './editor/live-preview'
+import { PAGE_CLASS_PREFIX } from './editor/live-preview'
 import { deckPages } from './slideshow'
-import { renderWholeDocument, restoreViewport } from './print-layout'
 
 /** 16:9, the shape a projector expects and the shape the deck fills. */
 const PAGE_WIDTH_INCHES = 13.3333
@@ -35,26 +34,8 @@ const STYLE_ID = 'slides-print-style'
 export type SlidesSheet = { width: number; height: number }
 
 let sheetStyle: HTMLStyleElement | null = null
-let restoreScrollTop = 0
-
-declare global {
-  interface Window {
-    /** The main process asks the document to become paper through this. */
-    __colamdSlidesExport?: { enter: () => Promise<SlidesSheet | false>; exit: () => void }
-  }
-}
-
 function documentRoot(): HTMLElement | null {
   return document.querySelector('#editor .cm-content') as HTMLElement | null
-}
-
-function scroller(): HTMLElement | null {
-  return document.querySelector('#editor .cm-scroller') as HTMLElement | null
-}
-
-function pageOfLine(line: Element): number | null {
-  const match = new RegExp(`(?:^|\\s)${PAGE_CLASS_PREFIX}(\\d+)(?:\\s|$)`).exec(line.className ?? '')
-  return match ? Number(match[1]) : null
 }
 
 function layoutRules(background: string): string {
@@ -69,10 +50,6 @@ body.${PRINT_CLASS} #editor {
   padding: 0 !important;
   background: ${background} !important;
 }
-/* 纸是普通的块流：CM6 的编辑器/滚动容器都是 flex 或 auto 高度，强制断开的分页在
-   它们里面不会生效，所以这里把它们摊平成块。 */
-body.${PRINT_CLASS} #editor .cm-editor { height: auto !important; }
-body.${PRINT_CLASS} #editor .cm-scroller { display: block !important; height: auto !important; overflow: visible !important; }
 body.${PRINT_CLASS} #editor .cm-content {
   display: block !important;
   width: min(${COLUMN_EM}em, ${Math.round(PAGE_WIDTH_PX * 0.86)}px) !important;
@@ -87,48 +64,38 @@ body.${PRINT_CLASS} #editor .cm-line.cm-md-hr { display: none !important; }
 /* Nothing may be cut off at the sheet's edge: code and cells wrap, a diagram or
    a photo shrinks to fit the page it landed on. */
 body.${PRINT_CLASS} #editor .cm-md-codeblock { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }
-body.${PRINT_CLASS} #editor .cm-md-table-cell { overflow-wrap: anywhere !important; word-break: break-word !important; }
 body.${PRINT_CLASS} #editor img, body.${PRINT_CLASS} #editor svg { max-height: ${Math.round(PAGE_HEIGHT_PX * 0.72)}px; }
 `
 }
 
-// Turn the window into sheets and remember the page size, or return false when
-// there is nothing to export (no editor, no document).
-export async function enterPrintLayout(): Promise<SlidesSheet | false> {
-  if (sheetStyle) return { width: PAGE_WIDTH_INCHES, height: PAGE_HEIGHT_INCHES }
-  const root = documentRoot()
-  if (!root) return false
-
-  const background = getComputedStyle(document.body).backgroundColor
+// Set the size before the paper layout asks CodeMirror to render all lines.
+export function enterSlidesLayout(background: string): void {
   const sheet = document.createElement('style')
   sheet.id = STYLE_ID
   sheet.textContent = layoutRules(background)
   document.head.appendChild(sheet)
   document.body.classList.add(PRINT_CLASS)
   sheetStyle = sheet
-  restoreScrollTop = scroller()?.scrollTop ?? 0
+}
 
-  // Measure on paper, never on screen: a page's height depends on the width and
-  // the type size it is printed at, and this read is what makes the rules above
-  // take effect before anything is measured.
-  root.getBoundingClientRect()
-
-  // 摊平之后还要等 CodeMirror 把整篇渲染出来。页数和页高都要量在整篇上：
-  // 不等这一步，长文档只有视口里那几页，后面的页根本不在 DOM 里（2026-09-26 报的）。
-  await renderWholeDocument()
-
+export function measureSlidesLayout(): SlidesSheet | false {
+  const root = documentRoot()
+  const sheet = sheetStyle
+  if (!root || !sheet) return false
   const deck = deckPages()
-  if (deck.length === 0) {
-    exitPrintLayout()
-    return false
-  }
+  if (deck.length === 0) return false
+
+  // Empty pages are outside the deck, including their editable line boxes.
+  const pageSelectors = deck.map((page) => `.${PAGE_CLASS_PREFIX}${page}`).join(', ')
+  sheet.textContent += `body.${PRINT_CLASS} #editor .cm-content > :not(:is(${pageSelectors})) { display: none !important; }\n`
 
   const rules: string[] = []
   deck.forEach((page, order) => {
-    const first = root.querySelector(`.${PAGE_CLASS_PREFIX}${page}.${PAGE_START_CLASS}`) as HTMLElement | null
-    const lines = Array.from(root.children).filter(
-      (line) => pageOfLine(line) === page && !line.classList.contains('cm-md-hr'),
-    ) as HTMLElement[]
+    const pageLine = `.${PAGE_CLASS_PREFIX}${page}:not(.cm-md-hr)`
+    const target = `.cm-content > :nth-child(1 of ${pageLine})`
+    // 段落排版可能折叠分隔线后的空行，分页锚点以渲染后留下的首个块为准。
+    const lines = root.querySelectorAll<HTMLElement>(`:scope > ${pageLine}`)
+    const first = lines[0]
     const last = lines[lines.length - 1]
     if (!first || !last) return
     // The first line is measured without its own margin (a border box has none),
@@ -137,23 +104,20 @@ export async function enterPrintLayout(): Promise<SlidesSheet | false> {
     const owned = last.getBoundingClientRect().bottom - first.getBoundingClientRect().top
     const used = owned + (Number.isFinite(ownMargin) ? ownMargin : 0)
     const above = Math.max(0, Math.floor((PAGE_HEIGHT_PX - SAFETY_PX - used) / 2))
-    const target = `.cm-content > .${PAGE_CLASS_PREFIX}${page}.${PAGE_START_CLASS}`
     if (order > 0) rules.push(`body.${PRINT_CLASS} #editor ${target} { break-before: page; }`)
-    if (above > 0) {
+    // 以代码或引用开场时，主题会用 ::before 绘制块底色。
+    if (above > 0 && ['none', 'normal'].includes(getComputedStyle(first, '::before').content)) {
       rules.push(`body.${PRINT_CLASS} #editor ${target}::before { content: ''; display: block; height: ${above}px; }`)
     }
   })
 
-  sheet.textContent = layoutRules(background) + rules.join('\n') + '\n'
+  sheet.textContent += rules.join('\n') + '\n'
   return { width: PAGE_WIDTH_INCHES, height: PAGE_HEIGHT_INCHES }
 }
 
-export function exitPrintLayout(): void {
-  restoreViewport()
+export function exitSlidesLayout(): void {
   if (!sheetStyle) return
   sheetStyle.remove()
   sheetStyle = null
   document.body.classList.remove(PRINT_CLASS)
-  const scroll = scroller()
-  if (scroll) scroll.scrollTop = restoreScrollTop
 }

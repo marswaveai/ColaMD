@@ -86,24 +86,25 @@ async function unitChecks() {
   const cleanContext = { escapeText: (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }
   vm.runInNewContext(compiledCleanHtml, cleanContext)
   const { renderCode } = cleanContext
-  const mockLine = (text, classes = []) => {
-    const set = new Set(classes)
-    return { textContent: text, classList: { contains: (c) => set.has(c) } }
-  }
+  const mockLine = (text, codeFence) => ({
+    textContent: text,
+    dataset: { codeBlock: '0', codeFence },
+    querySelector: () => null,
+  })
   check('renderCode strips fences', () => {
     const res = renderCode([
-      mockLine('```js', ['cm-md-codeblock', 'cm-md-codeblock-first']),
-      mockLine('const a = 1;', ['cm-md-codeblock']),
-      mockLine('```', ['cm-md-codeblock', 'cm-md-codeblock-last']),
+      mockLine('```js', 'open'),
+      mockLine('const a = 1;'),
+      mockLine('```', 'close'),
     ])
     assert.equal(res, '<pre><code>const a = 1;</code></pre>')
   })
   check('renderCode preserves partial selection', () => {
     const res = renderCode([
-      mockLine('const a = 1;', ['cm-md-codeblock']),
-      mockLine('const b = 2;', ['cm-md-codeblock']),
+      mockLine('const a = 1;'),
+      mockLine('```'),
     ])
-    assert.equal(res, '<pre><code>const a = 1;\nconst b = 2;</code></pre>')
+    assert.equal(res, '<pre><code>const a = 1;\n```</code></pre>')
   })
 }
 
@@ -239,7 +240,6 @@ async function runtimeChecks() {
     for (const [file, old] of before) check(`navigation preserves ${fileURLToPath(pathToFileURL(file)).split(/[\\/]/).pop()}`, () => {
       assert.deepEqual(readFileSync(file), old.bytes); assert.equal(statSync(file).mtimeMs, old.mtime)
     })
-    await evaluate('window.close()')
   } catch (error) {
     if (client) console.error(await client.evaluate(`JSON.stringify({title:document.title,tabs:[...document.querySelectorAll('.tab-entry')].map(x=>x.textContent)})`))
     console.error(output.slice(-2000)); throw error

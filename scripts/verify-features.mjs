@@ -48,6 +48,7 @@ function fixture() {
     '',
     '普通段落，含 **加粗**、*斜体*、~~删除线~~、`行内代码`、==高亮==、',
     '[链接文字](https://example.com/a) 和 [站内跳转](#一级标题)。',
+    '[相对链接](neighbor.html) 和 [普通文字](example-unsupported:sample)。',
     '',
     'NEEL 前半段的锚点。',
     '',
@@ -357,8 +358,8 @@ const MEASURE = `(() => {
         // #154：代码块的底色必须画在选区层下面。底色若压在上面，代码块里选中
         // 看不到高亮，只有代码块两侧多出一条色带。
         lineBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0]).backgroundColor : null,
-        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').backgroundColor : null,
-        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').zIndex : null,
+        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').backgroundColor : null,
+        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').zIndex : null,
         selLayerZ: document.querySelector('.cm-selectionLayer')
           ? getComputedStyle(document.querySelector('.cm-selectionLayer')).zIndex
           : null
@@ -403,6 +404,8 @@ const MEASURE = `(() => {
         img: /<img[^>]+src/i.test(out),
         mermaid: q('.cm-md-mermaid-ready svg').some((svg) => out.includes(svg.outerHTML)),
         anchor: /<a[^>]+href/i.test(out),
+        safeLinks: out.includes('href="https://example.com/a"') && out.includes('href="#一级标题"') &&
+          out.includes('href="neighbor.html"') && out.includes('普通文字') && !out.includes('example-unsupported:'),
         list: /<ul>|<ol>/i.test(out),
         code: /<pre><code>/i.test(out),
         // 这段代码住在模板字符串里，反引号和反斜杠都得再转一层（下面 rgba 那条同理）
@@ -1073,7 +1076,7 @@ async function checkQuotedCodeBlock(renderer) {
       const lum = (value) => { const [r, g, b] = rgb(value).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
       const text = getComputedStyle(line).color
       const lineBg = getComputedStyle(line).backgroundColor
-      const codeBg = getComputedStyle(line, '::before').backgroundColor
+      const codeBg = getComputedStyle(line, '::after').backgroundColor
       const [hi, lo] = [lum(text), lum(codeBg)].sort((a, b) => b - a)
       return JSON.stringify({ text, codeBg, lineBg, quote: line.classList.contains('cm-md-blockquote'), contrast: Math.round((hi + 0.05) / (lo + 0.05) * 10) / 10 })
     })()`))
@@ -1196,6 +1199,43 @@ async function checkListTableExport(renderer) {
     })()`))
     check('列表外段落保留行首空格', ordinaryResult.paragraph === '  保留段首空格' && ordinaryResult.unchanged, ordinaryResult.html)
     check('普通引用保留段落边界', JSON.stringify(ordinaryResult.quoted) === JSON.stringify(['引用第一行','引用第二行']), ordinaryResult.html)
+    for (const [name, source, expected, copied] of [
+      // 从头选到尾是选中了整个块，复制和导出一样保留最外层的引用与列表
+      ['引用每层有独立结构', '> 甲\n>\n> > 乙\n>\n> 丙', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>'],
+      ['整选多层引用保留内层', '> > 甲\n> >\n> > 乙', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>'],
+      ['列表项内的引用留在原项', '- 甲\n\n  > 乙', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>'],
+      ['缩进代码保持字面内容和换行', '    7. 甲\n    9. 乙', '<pre><code>7. 甲\n9. 乙</code></pre>', null],
+      ['没有闭合围栏时保留最后一行', '`\x60\x60\n甲\n乙', '<pre><code>甲\n乙</code></pre>', null],
+      ['转义引用符号只输出正文字符', '> > \\> 甲', '<blockquote><blockquote><p>&gt; 甲</p></blockquote></blockquote>', null],
+      ['列表里的代码只保留代码自己的缩进', '- 甲\n\n  ```\n  \tT1\n    T2\n  ```', '<ul><li><p>甲</p><pre><code>\tT1\n  T2</code></pre></li></ul>', null],
+      ['引用里的代码保留制表符', '> 甲\n>\n> ```\n> \tT\n> ```', '<blockquote><p>甲</p><pre><code>\tT</code></pre></blockquote>', null],
+      ['正文制表符保留留白，零宽保护字符不导出', '\u200b\t首\n\n中\t间', '<p><span style="white-space: pre">\t</span>首</p><p>中<span style="white-space: pre">\t</span>间</p>', null],
+    ]) {
+      const got = await evaluate(renderer, `(() => {
+        const v = __listExportView, source = ${JSON.stringify(source)}
+        v.setState(v.state.constructor.create({ doc: source, extensions: v.state.config.base }))
+        const html = window.__colamdExportDocumentHTML()
+        v.dispatch({ selection: { anchor: 0, head: source.length } })
+        const data = new DataTransfer()
+        v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+        return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', ''), source: v.state.doc.toString() }
+      })()`)
+      check(name, got.html === expected && (copied === null || got.copied === copied) && got.source === source, JSON.stringify(got))
+    }
+    const mixed = '> - 父文\n>\n>   > - 子文\n>   > - 次文'
+    const mixedResult = await evaluate(renderer, `(() => {
+      const v = __listExportView, doc = ${JSON.stringify(mixed)}
+      v.setState(v.state.constructor.create({ doc, extensions: v.state.config.base }))
+      const html = window.__colamdExportDocumentHTML()
+      v.dispatch({ selection: { anchor: doc.indexOf('父文'), head: doc.length } })
+      const data = new DataTransfer()
+      v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+      return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', '') }
+    })()`)
+    check('列表包引用再包列表时保留两个子项',
+      mixedResult.html === '<blockquote><ul><li><p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote></li></ul></blockquote>', mixedResult.html)
+    check('局部复制省略外层列表及引用后，内层的两个子项仍独立',
+      mixedResult.copied === '<p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote>', mixedResult.copied)
   } finally {
     await evaluate(renderer, `__listExportView.setState(__listExportState); delete window.__listExportState; delete window.__listExportView; true`)
   }
@@ -1277,12 +1317,13 @@ async function checkTyping() {
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
     check('标题前退格一次变回段落', (await docText()) === '一级', JSON.stringify(await docText()))
 
-    // 3. 引用里回车自动续 `> `（屏幕上是引用，文件里也得是）
+    // 3. 引用里回车和顶层一样新起一段：中间隔一行空 `>` 作分隔，新段带 `> `（屏幕上是引用，文件里也得是）
     await clearDoc()
     await insert('> 引用')
     await pressKey(renderer, 'Enter', 'Enter', 13)
-    check('引用里回车自动续 >', (await docText()) === '> 引用\n> ', JSON.stringify(await docText()))
+    check('引用里回车自动续 >', (await docText()) === '> 引用\n>\n> ', JSON.stringify(await docText()))
     // 每行露出几个 `>`：只有整个引用块还没有字时才露，引用里分段的空 `>` 行照常藏
+    // （段落排版把分段的空 `>` 行收成段距，不再单独占一行）
     const quoteMarks = async (text) => JSON.parse(await evaluate(renderer, `(() => {
       const view = document.querySelector('.cm-content').cmTile.root.view
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: ${JSON.stringify(text)} }, selection: { anchor: 0 } })
@@ -1293,11 +1334,11 @@ async function checkTyping() {
       ['刚打出的 > 露出来', '>', [1]],
       ['刚打出的 > 加空格仍露出来', '> ', [1]],
       ['只有空 > 的引用都露出来', '>\n>', [1, 1]],
-      ['两段引用之间的空 > 不露', '> 第一段\n>\n> 第二段', [0, 0, 0]],
+      ['两段引用之间的空 > 不露', '> 第一段\n>\n> 第二段', [0, 0]],
       ['引用开头的空 > 不露', '>\n> 正文', [0, 0]],
       ['嵌套引用刚打出的内层 > 露出来', '> 甲\n> >', [0, 1]],
-      ['嵌套引用分段的空 > 不露', '> > 甲\n> >\n> > 乙', [0, 0, 0]],
-      ['列表里的引用分段不露 >', '- > 甲\n  >\n  > 乙', [0, 0, 0]],
+      ['嵌套引用分段的空 > 不露', '> > 甲\n> >\n> > 乙', [0, 0]],
+      ['列表里的引用分段不露 >', '- > 甲\n  >\n  > 乙', [0, 0]],
     ]) {
       const got = await quoteMarks(text)
       check(label, JSON.stringify(got) === JSON.stringify(expected), `文档=${JSON.stringify(text)} 每行露出的 >=${JSON.stringify(got)}`)
@@ -1312,7 +1353,7 @@ async function checkTyping() {
     await insert('丙')
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('列表行行首退格不把两行粘起来', (await docText()) === '- 甲\n- 乙\n丙', JSON.stringify(await docText()))
+    check('列表非首项行首退格成上一项续行，不把两行粘起来', (await docText()) === '- 甲\n- 乙\n  丙', JSON.stringify(await docText()))
     await clearDoc()
 
     // 5. 有序列表：回车续号；非首项行首退格合并到上一行，首项行首退格取消格式且下面归 1.
@@ -1324,11 +1365,12 @@ async function checkTyping() {
     check('有序列表回车自动续号', (await docText()) === '1. 甲\n2. 乙\n3. 丙', JSON.stringify(await docText()))
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表非首项行首退格合并到上一项', (await docText()) === '1. 甲\n2. 乙丙', JSON.stringify(await docText()))
+    check('有序列表非首项行首退格成上一项续行', (await docText()) === '1. 甲\n2. 乙\n   丙', JSON.stringify(await docText()))
+    await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙丙', JSON.stringify(await docText()))
+    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙\n   丙', JSON.stringify(await docText()))
     await clearDoc()
 
     // 6. 空条目上再按一次回车：退出列表（官方命令默认会在空条目上方插一个空行，
@@ -1538,6 +1580,7 @@ function main() {
         m.exportHtml.strong && m.exportHtml.em && m.exportHtml.anchor && m.exportHtml.list &&
         m.exportHtml.code && m.exportHtml.table && m.exportHtml.quote && m.exportHtml.heading,
         `strong=${m.exportHtml.strong} em=${m.exportHtml.em} a=${m.exportHtml.anchor} ul=${m.exportHtml.list} pre=${m.exportHtml.code} table=${m.exportHtml.table} quote=${m.exportHtml.quote} h1=${m.exportHtml.heading}`)
+      check('导出的 HTML 保留网页、锚点和相对链接，未知协议只保留文字', m.exportHtml.safeLinks)
       check('导出的 HTML 代码块不残留收尾反引号', m.exportHtml.codeFenceFree === true, 'pre code 里无 ``` 残留')
       // #199：块级 widget 不能用上下外边距占位，且屏幕上每一行的位置必须等于 CodeMirror
       // 记的位置，否则鼠标点正文时光标落到下一行。
