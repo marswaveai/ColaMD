@@ -146,21 +146,15 @@ try {
 
         const line=await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')
         check(`${prefix?'引用':'普通'}${direction} 跨过分隔行`,line===(direction==='ArrowUp'?1:7))
-        // #184 合入后普通块间的分隔空行被隐藏且鼠标不停留；引用内的 `>` 分隔行仍可直接点中。
+        // #184 起块间的分隔空行被隐藏且鼠标不停留，引用里的 `>` 分隔行也一样。
         // 两种情况都要独立验证直接输入与中文组字的表格写入保护。
         const sepLine = direction === 'ArrowUp' ? 2 : 6
-        if (prefix) {
-          const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return {x:b.left+1,y:(b.top+b.bottom)/2}})()`)
+        const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return b ? {x:b.left+1,y:(b.top+b.bottom)/2} : null})()`)
+        if (point) {
           for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
-          check('鼠标仍可落在引用相邻分隔行',await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')===sepLine)
-        } else {
-          const point=await evaluate(`(()=>{const l=v.state.doc.line(${sepLine}),b=v.coordsAtPos(l.to);return b ? {x:b.left+1,y:(b.top+b.bottom)/2} : null})()`)
-          if (point) {
-            for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
-          }
-          check('隐藏分隔空行鼠标不停留（#184）',!point || await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')!==sepLine)
-          await evaluate(`(()=>{const l=v.state.doc.line(${sepLine});v.dispatch({selection:{anchor:l.to}})})()`)
         }
+        check(`${prefix?'引用':'普通'}隐藏分隔空行鼠标不停留`,!point || await evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')!==sepLine)
+        await evaluate(`(()=>{const l=v.state.doc.line(${sepLine});v.dispatch({selection:{anchor:l.to}})})()`)
         await type('正文')
         check('分隔行首次输入仍保留原表格',await evaluate(`v.contentDOM.querySelectorAll('.cm-md-table-row').length===2 && v.state.doc.toString().includes('正文')`),await doc())
         await key('z',MOD)
@@ -196,6 +190,194 @@ try {
       await key('z', MOD)
       check('缺省格补齐和保护一步撤销', await doc() === original, await doc())
     },
+    async exitTwoBlanks() {
+      // 表格前后 1–4 个空行（#184：1–2 个整段隐藏，3 个起露出空段）：左右键离开表格的落点必须和上下键一致。
+      for (const blanks of [1, 2, 3, 4]) {
+        const gap = '\n'.repeat(blanks + 1)
+        const source = `前文${gap}| A | B |\n|---|---|\n| x | y |${gap}后文\n`
+        // 上下键保持列，左右键落在行首/行尾：比较落到哪一行。
+        const landing = async (text, offset, side) => { await setDoc(source); await select(text, offset); await key(side); return evaluate('(() => { const h = v.state.selection.main.head, l = v.state.doc.lineAt(h); return { head: h, line: l.number, from: l.from, to: l.to } })()') }
+        const right = await landing('y', 1, 'ArrowRight'), down = await landing('y', 1, 'ArrowDown')
+        // 后文在第 2×空行数+5 行；3 个起中间露出可输入空段（后文上方第二行），要先停在那里。
+        const after = 2 * blanks + 5, expected = blanks >= 3 ? after - 2 : after
+        check(`${blanks} 个空行时右键与下键离开表格落到同一行`, right.line === down.line && right.line === expected && right.head === right.from, JSON.stringify({ right, down, expected }))
+        const left = await landing('A', 0, 'ArrowLeft'), up = await landing('A', 0, 'ArrowUp')
+        // 向上对称：3 个起停在表格上方露出的空段（第 blanks 行），否则回到前文。
+        const before = blanks >= 3 ? blanks : 1
+        check(`${blanks} 个空行时左键与上键离开表格落到同一行`, left.line === up.line && left.line === before && left.head === left.to, JSON.stringify({ left, up, before }))
+        check(`${blanks} 个空行时离开表格不改原文`, await doc() === source, await doc())
+        // 下一块是引用、列表：越过隐藏分隔后落在被藏起来的标记后面，打字仍在引用、列表里。
+        // 3 个起中间先停在露出的空段，上面已经测过。
+        if (blanks <= 2) for (const [mark, name] of [['> ', '引用'], ['- ', '列表']]) {
+          const marked = source.replace('后文', mark + '后文'), at = marked.indexOf('后文')
+          const arrive = async side => { await setDoc(marked); await select('y', 1); await key(side); return head() }
+          // 右键落在标记后；下键保持列，落在同一行、不早于标记。
+          const byRight = await arrive('ArrowRight'), byDown = await arrive('ArrowDown'), end = marked.indexOf('\n', at)
+          check(`${blanks} 个空行后是${name}时右键与下键都落在标记后`, byRight === at && byDown >= at && byDown <= end, JSON.stringify({ byRight, byDown, at }))
+          await arrive('ArrowRight'); await type('正文')
+          check(`${blanks} 个空行后是${name}时离开表格打字留在${name}里`, await doc() === marked.replace('后文', '正文后文'), JSON.stringify(await doc()))
+        }
+      }
+    },
+    async exitSyntax() {
+      const table = '| A | B |\n|---|---|\n| x | y |'
+      const cases = [
+        ['下方分隔线和引用待办', `${table}\n\n---\n\n> - [ ] 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['上方分隔线和带结束标记的标题', `# 正文 ###\n\n---\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '正文'],
+        ['下方有正文和结束标记的标题', `${table}\n\n## 正文 ###\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['下方有结束标记的空标题', `${table}\n\n## ###\n\n正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['上方有结束标记的空标题', `正文\n\n##  ###\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '正文'],
+        ['嵌套引用有结束标记的空标题', `${table}\n\n> > ## ###\n> >\n> > 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['列表中标题', `${table}\n\n- # 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['制表符分隔的列表', `${table}\n\n-\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['制表符分隔的有序列表', `${table}\n\n1.\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['嵌套引用中制表符分隔的列表', `${table}\n\n> > -\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['嵌套引用中制表符分隔的有序列表', `${table}\n\n> > 1.\t正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '正文'],
+        ['围栏代码开头', `${table}\n\n\`\`\`text\n# 正文\n\`\`\`\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '# 正文'],
+        ['围栏代码结尾', `\`\`\`text\n# 正文\n\`\`\`\n\n${table}`, 'A', 0, ['ArrowLeft', 'ArrowUp'], '# 正文'],
+        ['转义引用符', `${table}\n\n\\> 正文\n`, 'y', 1, ['ArrowRight', 'ArrowDown'], '\\> 正文'],
+      ]
+      for (const [name, source, word, offset, directions, body] of cases) {
+        const start = source.indexOf(body), end = start + body.length
+        for (const direction of directions) {
+          await setDoc(source); await select(word, offset)
+          await key(direction)
+          const at = await head()
+          const horizontal = direction === 'ArrowRight' || direction === 'ArrowLeft'
+          check(`${name}${direction}落在可编辑正文`, at >= start && at <= end &&
+            (!horizontal || at === (direction === 'ArrowLeft' ? end : start)), JSON.stringify({ at, start, end }))
+          await type('新')
+          check(`${name}${direction}输入保留 Markdown 标记`, await doc() === source.slice(0, at) + '新' + source.slice(at), await doc())
+          await key('z', MOD)
+          check(`${name}${direction}输入可撤销`, await doc() === source, await doc())
+        }
+      }
+      const emptyHeading = `${table}\n\n## \n\n后文\n`
+      for (const direction of ['ArrowRight', 'ArrowDown']) {
+        await setDoc(emptyHeading); await select('y', 1)
+        await key(direction)
+        check(`只有开头标记的空标题${direction}仍可输入`, await head() === emptyHeading.indexOf('## ') + 3, await head())
+        await type('新')
+        check(`只有开头标记的空标题${direction}保留标题语法`, await doc() === emptyHeading.replace('## ', '## 新'), await doc())
+      }
+    },
+    async separatorInput() {
+      // 表格和上下段之间的分隔（引用里是 `>` 行、列表里是空行）被段落排版收成段距，点不进去。
+      // 在空隙里点一下再打字（含输入法）：落点和顶层一致，字留在引用、列表里，表格不变，一步撤销。
+      const sources = {
+        顶层: '前文\n\n| A | B |\n|---|---|\n| x | y |\n\n后文\n',
+        引用: '> 前文\n>\n> | A | B |\n> |---|---|\n> | x | y |\n>\n> 后文\n',
+        列表: '- 前文\n\n  | A | B |\n  |---|---|\n  | x | y |\n\n  后文\n',
+      }
+      for (const [name, source] of Object.entries(sources)) for (const side of [-1, 1]) for (const ime of [false, true]) {
+        await setDoc(source)
+        await sleep(120)
+        const point = await evaluate(`(() => {
+          const t = document.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect()
+          const lines = [...v.contentDOM.querySelectorAll('.cm-line')].filter(l => !l.closest('.cm-md-table-widget')).map(l => l.getBoundingClientRect())
+          const other = ${side} > 0 ? lines.find(r => r.top >= t.bottom - 1) : lines.filter(r => r.bottom <= t.top + 1).at(-1)
+          return { x: t.left + 40, y: ${side} > 0 ? (t.bottom + other.top) / 2 : (other.bottom + t.top) / 2 }
+        })()`)
+        for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+        await sleep(80)
+        if (ime) {
+          await send('Input.imeSetComposition', { text: 'zheng', selectionStart: 5, selectionEnd: 5 })
+          await send('Input.insertText', { text: '正文' })
+          await sleep(120)
+          for (let wait = 0; wait < 30 && await evaluate('v.composing'); wait++) await sleep(30)
+        } else await type('正文')
+        // 上方空隙落进表头第一格开头，下方空隙落在下一段开头，顶层本来就是这样。
+        const expected = side < 0 ? source.replace('| A', '| 正文A') : source.replace('后文', '正文后文')
+        const label = `${name}表格${side < 0 ? '上方' : '下方'}空隙点击后${ime ? '组字' : '打字'}`
+        check(`${label}落点与顶层一致且不出容器`, await doc() === expected, JSON.stringify(await doc()))
+        check(`${label}光标在新字后`, await head() === expected.indexOf('正文') + 2, await head())
+        if (!ime) {
+          await key('z', MOD)
+          check(`${label}一步撤销`, await doc() === source, JSON.stringify(await doc()))
+        }
+      }
+    },
+    async readOnly() {
+      // 只读或不可编辑时，表格的任何按键都不能写源码（⌘Backspace/⌘Delete 曾漏掉检查）。
+      const source = '| A | B |\n|---|---|\n| xyz | q |\n'
+      await setDoc(source)
+      const saved = 'savedTableState'
+      await evaluate(`window.${saved} = v.state; v.dispatch({ effects: v.constructor.scrollIntoView(0).constructor.appendConfig.of(v.state.constructor.readOnly.of(true)) })`)
+      for (const [offset, name] of [[3, 'Backspace'], [0, 'Delete']]) {
+        await select('xyz', offset)
+        await key(name, MOD)
+        check(`只读时 ⌘${name} 不删格内文字`, await doc() === source, await doc())
+      }
+      await evaluate(`v.setState(window.${saved}); delete window.${saved}`)
+      await select('xyz', 3)
+      await key('Backspace', MOD)
+      check('可编辑时 ⌘Backspace 删到格首', await doc() === source.replace('xyz', ''), await doc())
+    },
+    async inlineSpans() {
+      // 代码、公式里没有「格内换行」：⇧Enter 不动，粘贴的换行写成空格（`<br>` 在里面只是字面字符）。
+      const paste = text => evaluate(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(text)}); v.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })) })()`)
+      const code = '| A |\n|---|\n| `a` |\n'
+      await setDoc(code); await select('`a`', 2)
+      await key('Enter', 8)
+      check('代码里 Shift+Enter 不写 <br>', await doc() === code, await doc())
+      await paste('x\ny'); await sleep(80)
+      check('代码里多行粘贴换行写成空格', await doc() === code.replace('`a`', '`ax y`'), await doc())
+      const math = '| A |\n|---|\n| $a$ |\n'
+      await setDoc(math); await select('$a$', 0, 3)
+      await paste('$x\ny$'); await sleep(80)
+      check('整选公式粘贴多行公式写成空格', await doc() === math.replace('$a$', '$x y$'), await doc())
+      // 紧贴定界符内侧也算在公式里：不能把换行当空格去判断，`$ ab$` 不是公式。
+      const edge = '| A |\n|---|\n| $ab$ |\n'
+      for (const offset of [1, 3]) {
+        await setDoc(edge); await select('$ab$', offset)
+        await key('Enter', 8)
+        check(`公式定界符内侧 Shift+Enter 不写 <br>（第 ${offset} 位）`, await doc() === edge, await doc())
+      }
+      for (const [formula, offset, inserted, expected, rendered] of [
+        ['$ab$', 1, '\r\n  x', '$xab$', 'xab'],
+        ['$ab$', 3, 'x \n ', '$abx$', 'abx'],
+        ['$ab$', 3, '\n', '$ab$', 'ab'],
+        ['$ab$', 0, '$ \nx\ny\n $', '$x y$', 'x y'],
+        ['\\(a+b=2\\)', 2, '\nx', '\\(xa+b=2\\)', 'xa+b=2'],
+        ['\\(a+b=2\\)', 7, 'x\n', '\\(a+b=2x\\)', 'a+b=2x'],
+        ['xx', 0, 'before\n$a\n$\nafter', 'before<br>$a$<br>after', 'a'],
+      ]) {
+        const source = `| A |\n|---|\n| ${formula} |\n`
+        await setDoc(source); await select(formula, offset, offset === 0 ? formula.length : 0)
+        await paste(inserted)
+        check(`粘贴保留公式定界符语法 ${JSON.stringify(inserted)}`, await doc() === source.replace(formula, expected), await doc())
+        await select('A'); await sleep(80)
+        check(`离开编辑后仍渲染公式 ${rendered}`, await evaluate(`[...v.contentDOM.querySelectorAll('.cm-md-table-cell annotation')].some(node => node.textContent === ${JSON.stringify(rendered)})`), await exportHTML())
+        if (formula !== expected) {
+          await key('z', MOD)
+          check(`公式粘贴可一步撤销 ${rendered}`, await doc() === source, await doc())
+        }
+      }
+      const blank = '| A | B |\n|---|---|\n| x |   |\n'
+      await setDoc(blank); await clickCell(1, 1)
+      await paste('$x\ny$'); await sleep(120)
+      check('空格子粘贴多行公式写成空格', await doc() === blank.replace('|   |', '| $x y$ |'), await doc())
+      const missing = '| A | B |\n|---|---|\n| x |\n'
+      await setDoc(missing); await clickCell(1, 1)
+      await paste('$x\ny$'); await sleep(120)
+      check('缺省格粘贴多行公式写成空格', await doc() === '| A | B |\n|---|---|\n| x | $x y$ |\n', await doc())
+      // 格子里的 `|` 写成 `\|` 才不分格；渲染公式和行内 HTML 前按 GFM 还原，公式仍是单竖线。
+      const plain = '| A |\n|---|\n| x |\n'
+      await setDoc(plain); await select('x', 1)
+      await paste('$a|b$'); await sleep(150)
+      check('公式里的竖线写成转义保持一格', await doc() === plain.replace('| x |', '| x$a\\|b$ |'), await doc())
+      // 光标还在公式里时公式露出源码，复制导出走 clean-html 的源码分支，同样要还原成单竖线。
+      await select('$a', 1); await sleep(150)
+      check('光标在格内公式里时露出源码', await evaluate(`!!document.querySelector('.cm-md-table-cell .cm-md-math-source')`))
+      check('光标在格内公式里时导出也是单竖线', (await exportHTML()).includes('a|b</annotation>'), await exportHTML())
+      await evaluate('v.dispatch({ selection: { anchor: 0 } })'); await sleep(150)
+      check('格内公式渲染为单竖线', await evaluate(`[...document.querySelectorAll('.cm-md-table-cell annotation')].some(node => node.textContent === 'a|b')`), await exportHTML())
+      check('导出的格内公式是单竖线', (await exportHTML()).includes('a|b</annotation>'), await exportHTML())
+      await setDoc(plain); await select('x', 1)
+      await paste('<img alt="p|q">'); await sleep(150)
+      await evaluate('v.dispatch({ selection: { anchor: 0 } })'); await sleep(150)
+      check('格内行内 HTML 属性的竖线还原', await evaluate(`document.querySelector('.cm-md-table-cell .cm-md-html img')?.getAttribute('alt') === 'p|q'`), await doc())
+    },
     async ime() {
       const original = '| A | B |\n|---|---|\n| x | `c|d` |\n'
       for (const [text, expected] of [['甲|乙', '甲\\|乙'], ['甲`', '甲\\`'], ['甲\\', '甲\\']]) {
@@ -212,6 +394,45 @@ try {
         check(`输入法提交 ${JSON.stringify(text)} 保护格线和邻格代码`, await doc() === original.replace('| x |', `| ${expected}x |`), await doc())
         await key('z', MOD)
         check(`输入法提交 ${JSON.stringify(text)} 一步撤销`, await doc() === original, await doc())
+      }
+    },
+    async semanticTableWidth() {
+      const stylesheet = await evaluate(`[...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n')`)
+      const dimensions = viewport => evaluate(`(() => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:absolute;left:0;top:0;border:0;width:${viewport}px;height:800px';
+        document.body.appendChild(frame);
+        const doc = frame.contentDocument;
+        const style = doc.createElement('style');
+        style.textContent = ${JSON.stringify(stylesheet)} + 'html, body { height:auto; overflow:visible } body { min-width:320px }';
+        doc.head.appendChild(style);
+        doc.body.className = document.body.className;
+        const host = doc.createElement('article');
+        host.className = 'colamd-document';
+        host.innerHTML = window.__colamdExportDocumentHTML();
+        doc.body.appendChild(host);
+        const table = host.querySelector('table'), scroll = table.parentElement, computed = frame.contentWindow.getComputedStyle(host);
+        const content = host.clientWidth - parseFloat(computed.paddingLeft) - parseFloat(computed.paddingRight);
+        const result = {
+          content, table:table.getBoundingClientRect().width, scroll:scroll.clientWidth, scrollWidth:scroll.scrollWidth,
+          page:doc.documentElement.scrollWidth, count:table.rows[0].cells.length,
+          columns:[...table.rows[0].cells].map(cell => cell.getBoundingClientRect().width)
+        };
+        scroll.scrollLeft = scroll.scrollWidth;
+        result.scrolled = scroll.scrollLeft;
+        frame.remove();
+        return result;
+      })()`)
+      await setDoc('| 序 | 说明 | 备注 |\n|---|---|---|\n| 1 | ' + '这一列是很长的说明文字，'.repeat(12) + ' | 备注 |\n| 20000000000000000000000000000000000000000 | 短 | x |\n')
+      const sized = await dimensions(688)
+      check('HTML 导出列宽按内容分配', sized.columns[1] > sized.columns[0] * 1.5 && sized.columns[1] > sized.columns[2] * 1.5 && sized.table <= sized.content + 1, JSON.stringify(sized))
+      for (const [viewport, count, overflow] of [[1280, 14, false], [620, 10, false], [360, 10, false], [360, 64, true]]) {
+        const row = (value) => '|' + Array(count).fill(value).join('|') + '|\n'
+        await setDoc(row(' H ') + row('---') + row(' x '))
+        const result = await dimensions(viewport)
+        check(`${viewport}px 下 ${count} 列 HTML 表格保持在正文宽度内`, result.count === count &&
+          Math.abs(result.scroll - result.content) <= 1 && result.page <= viewport &&
+          (overflow ? result.scrolled > 0 && result.scrollWidth >= result.table - 1 : result.table <= result.content + 1), JSON.stringify(result))
       }
     },
     async imeLifecycle() {
@@ -668,6 +889,19 @@ try {
   check('Shift+Enter 在单元格中换行', (await doc()).includes('<br>空格子'))
   check('HTML 导出保留单元格换行', (await exportHTML()).includes('<br>空格子'))
   await key('z', MOD)
+  {
+    // 导出的 HTML 列宽按内容分配：短编号列窄、长说明列宽，不能均分（document.css 与编辑器、打印同一模型）。
+    await setDoc('| 序 | 说明 | 备注 |\n|---|---|---|\n| 1 | ' + '这一列是很长的说明文字，'.repeat(12) + ' | 备注 |\n| 20000000000000000000000000000000000000000 | 短 | x |\n')
+    const widths = await evaluate(`(() => {
+      const host = document.createElement('article'); host.className = 'colamd-document'; host.style.cssText = 'position:absolute;left:0;top:0;width:640px'
+      host.innerHTML = window.__colamdExportDocumentHTML(); document.body.appendChild(host)
+      const table = host.querySelector('table'), cells = [...table.rows[0].cells].map(cell => cell.getBoundingClientRect().width)
+      const result = { cells, table: table.getBoundingClientRect().width, host: host.getBoundingClientRect().width }
+      host.remove(); return result
+    })()`)
+    check('HTML 导出列宽按内容分配', widths.cells[1] > widths.cells[0] * 1.5 && widths.cells[1] > widths.cells[2] * 1.5 && widths.table <= widths.host + 1, JSON.stringify(widths))
+    await setDoc(fixture)
+  }
 
   await clickCell(2, 0)
   await type('空白')
@@ -884,7 +1118,9 @@ try {
   check('引用正文前后的表格仍导出为表格', await evaluate(`(() => { const root = document.createElement('div'); root.innerHTML = window.__colamdExportDocumentHTML(); return !!root.querySelector('blockquote table') })()`), await exportHTML())
   check('引用竖线在表格上下不断开', await evaluate(`(() => {
     const table = document.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect()
-    const lines = [...document.querySelectorAll('.cm-content > .cm-line.cm-md-blockquote')].map(line => line.getBoundingClientRect())
+    // 引用里的块间留白带着引用竖线，也算引用的一段。
+    const lines = [...document.querySelectorAll('.cm-content > .cm-line.cm-md-blockquote, .cm-content .cm-md-block-space.cm-md-blockquote')].map(line => line.getBoundingClientRect())
+      .sort((a, b) => a.top - b.top)
     const above = lines.filter(line => line.bottom <= table.top + 1).at(-1)
     const below = lines.find(line => line.top >= table.bottom - 1)
     return Math.abs(table.top - above.bottom) < 1 && Math.abs(below.top - table.bottom) < 1
@@ -1504,7 +1740,7 @@ try {
       await key('z', MOD)
       check(`${name}中文输入可撤销`, await doc() === source)
     }
-    check(`${name}导出保留表格`, html.includes('<table>') && (name !== '引用中的表格' || html.includes('<blockquote><table>')) && (name !== '列表中的表格' || html.includes('<ul><li><table>')))
+    check(`${name}导出保留表格`, html.includes('<table>') && (name !== '引用中的表格' || html.includes('<blockquote><div class="colamd-table-scroll"><table>')) && (name !== '列表中的表格' || html.includes('<ul><li><div class="colamd-table-scroll"><table>')))
   }
   const wrapped = '# 多行单元格\n\n| A | B |\n|---|---|\n| first<br>second | last |\n| next | data |\n'
   await setDoc(wrapped)
