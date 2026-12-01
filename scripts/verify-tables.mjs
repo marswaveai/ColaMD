@@ -725,7 +725,7 @@ try {
       for (const theme of ['elegant','bear','custom:template.css']) {
         await setTheme(theme, theme.startsWith('custom:') ? readFileSync(join(ROOT,'themes/template.css'),'utf8') : undefined)
         await setDoc(source)
-        for (let attempt = 0; attempt < 40 && !await evaluate(`!![...v.contentDOM.querySelectorAll('.cm-md-codeblock')].find(line => line.textContent.includes('const s'))?.querySelector('span')`); attempt++) await sleep(50)
+        for (let attempt = 0; attempt < 40 && !await evaluate(`!![...v.contentDOM.querySelectorAll('.cm-md-codeblock')].find(line => line.textContent.includes('const s'))?.querySelector('span:not([contenteditable="false"])')`); attempt++) await sleep(50)
         check(`${theme} 正文与表格转义竖线使用正文色`, await evaluate(`(() => {
           const walker=document.createTreeWalker(v.contentDOM,NodeFilter.SHOW_TEXT);let node,seen=0;
           while(node=walker.nextNode()) {

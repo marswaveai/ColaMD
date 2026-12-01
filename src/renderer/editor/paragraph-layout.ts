@@ -653,6 +653,12 @@ export function hiddenRangeAt(state: EditorState, pos: number): { from: number; 
   return state.field(paragraphLayoutField, false) ? cursorRangeAt(state, pos) ?? null : null
 }
 
+/** 包含 pos 的块公式（含两端定界符），没有返回 null。 */
+export function blockMathAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  const layout = state.field(paragraphLayoutField, false)
+  return layout?.protection.math.find(range => pos >= range.from && pos <= range.to) ?? null
+}
+
 /** Delete 等按键取下一条可见行的起点，分隔中藏着的源码行不算。 */
 export function separatedLineAfter(state: EditorState, pos: number): number | undefined {
   const layout = state.field(paragraphLayoutField, false)

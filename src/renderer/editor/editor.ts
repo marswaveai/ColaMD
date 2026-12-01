@@ -229,9 +229,9 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     toggleTaskAt(view, source)
   })
 
-  // ⌘/Ctrl+Enter 切换光标所在的任务列表项
+  // ⌘/Ctrl+Enter 切换光标所在的任务列表项。编辑器已经用这个按键做了别的事（跳出代码块、表格插行）就不再切换。
   root.addEventListener('keydown', (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
     e.preventDefault()
     toggleTaskAt(view, view.state.selection.main.from)
   })

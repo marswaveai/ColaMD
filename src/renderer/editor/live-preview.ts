@@ -524,6 +524,89 @@ function isActiveRange(_state: EditorState, _from: number, _to: number): boolean
 }
 
 /**
+ * 闭合代码块的收尾围栏。渲染时它只是语法：非空代码块里整行收起，代码块在最后一行代码处结束；
+ * 两条围栏紧挨着的空代码块把这一行留作输入位置，光标只停在围栏前面。
+ *
+ * codeEnd 是光标在块内最后能停的位置（最后一行代码的行尾；空代码块是围栏前面）。
+ * atomEnd 多包住收尾行后面的换行：和块间分隔的隐藏区间重叠，光标不会停在两段之间的那一点上。
+ */
+export interface FenceTail {
+  block: number
+  codeEnd: number
+  fenceStart: number
+  fenceEnd: number
+  atomEnd: number
+  empty: boolean
+  /** 收尾行在围栏前的容器前缀（引用的 `>`、列表缩进），新起代码行照它写。 */
+  prefix: string
+}
+
+export function closingFence(state: EditorState, fence: SyntaxNode): FenceTail | null {
+  const open = state.doc.lineAt(fence.from)
+  const mark = fence.lastChild
+  if (!mark || mark.name !== 'CodeMark' || mark.from <= open.to) return null
+  const close = state.doc.lineAt(mark.from)
+  const empty = close.number === open.number + 1
+  return {
+    block: fence.from,
+    codeEnd: empty ? mark.from : state.doc.line(close.number - 1).to,
+    fenceStart: mark.from,
+    fenceEnd: close.to,
+    atomEnd: close.to < state.doc.length ? close.to + 1 : close.to,
+    empty,
+    prefix: state.sliceDoc(close.from, mark.from),
+  }
+}
+
+/** 光标就在围栏字符后面：用户正亲手敲收尾围栏，照常显示，离开这一行才收起。 */
+function typingFence(state: EditorState, tail: FenceTail): boolean {
+  const main = state.selection.main
+  return !exportingCleanly(state) && main.from > tail.fenceStart && main.to <= tail.fenceEnd
+}
+
+/**
+ * pos 所在（或紧贴着）的围栏代码块。属性区里的 YAML 也会被解析成 Markdown，那里的反引号不是代码块。
+ */
+export function fencedCodeAt(state: EditorState, pos: number, sides: readonly (-1 | 1)[] = [-1, 1]): SyntaxNode | null {
+  const tree = syntaxTree(state)
+  for (const side of sides) {
+    for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent) {
+      if (node.name !== 'FencedCode') continue
+      if (node.from > pos || pos > node.to) break
+      if (frontmatterEnd(state) > node.from) return null
+      return node
+    }
+  }
+  return null
+}
+
+// 属性区的范围按文档缓存：选区更新时会反复问，不能每次把整篇转成字符串再扫。
+const frontmatterEnds = new WeakMap<object, number>()
+export function frontmatterEnd(state: EditorState): number {
+  if (state.doc.sliceString(0, 3) !== '---') return 0
+  let end = frontmatterEnds.get(state.doc)
+  if (end === undefined) {
+    end = frontmatterRange(state.doc.toString())?.to ?? 0
+    frontmatterEnds.set(state.doc, end)
+  }
+  return end
+}
+
+/** 光标正在敲的那条收尾围栏所在代码块的起点，没有返回 -1。选区移进移出这个状态时要重画。 */
+function typingFenceKey(state: EditorState): number {
+  const fence = fencedCodeAt(state, state.selection.main.from)
+  const tail = fence && closingFence(state, fence)
+  return tail && typingFence(state, tail) ? tail.block : -1
+}
+
+/** from 处的围栏标记是不是正在亲手敲的收尾围栏。 */
+function typingClosingMark(state: EditorState, fence: SyntaxNode, from: number): boolean {
+  if (fence.lastChild?.from !== from) return false
+  const tail = closingFence(state, fence)
+  return !!tail && typingFence(state, tail)
+}
+
+/**
  * 块级 widget（图、HTML 块、块公式）的判据：光标落进块里就露源码。
  *
  * 这些块是把**整段源码**替换成渲染结果的，光标一落进去，打出来的字写进的是被盖住的
@@ -1342,6 +1425,8 @@ function collectBlocks(
   ranges: DecorationRange[],
   front: Range | null,
   mathRanges: MathRange[],
+  mermaid: ReadonlySet<number>,
+  tails: FenceTail[],
 ): void {
   // 引用块里有没有字，按块起点记一次：同一块里的每个空 `>` 行都要问，不能每次重切整块。
   const quoteHasText = new Map<number, boolean>()
@@ -1464,7 +1549,18 @@ function collectBlocks(
           })
         }
         const startLine = state.doc.lineAt(node.from)
-        const endLine = state.doc.lineAt(Math.max(node.from, node.to - 1))
+        const closing = fenced ? closingFence(state, node.node) : null
+        // 整块换成图表时没有代码行，收尾围栏跟着整块一起替换。
+        const tail = closing && !mermaid.has(node.from) ? closing : null
+        const hidden = tail && !typingFence(state, tail) ? tail : null
+        if (hidden) tails.push(hidden)
+        // 收尾围栏收起后，代码块在最后一行代码处结束；空代码块留着那一行当输入位置。
+        const endLine = hidden && !hidden.empty
+          ? state.doc.lineAt(hidden.codeEnd)
+          : state.doc.lineAt(Math.max(node.from, node.to - 1))
+        if (hidden && !hidden.empty) {
+          ranges.push({ from: hidden.codeEnd, to: hidden.fenceEnd, deco: Decoration.replace({ fenceTail: true }) })
+        }
         // 每一行都加底色，首行与末行额外加圆角，拼出一个代码块的外形
         for (let n = startLine.number; n <= endLine.number; n++) {
           const lineFrom = state.doc.line(n).from
@@ -1473,9 +1569,8 @@ function collectBlocks(
             n === startLine.number ? 'cm-md-codeblock-first' : '',
             n === endLine.number ? 'cm-md-codeblock-last' : '',
           ].filter(Boolean).join(' ')
-          const last = node.node.lastChild
           const fence = fenced && n === startLine.number ? 'open'
-            : fenced && last?.name === 'CodeMark' && last.from > startLine.to && n === endLine.number ? 'close' : ''
+            : closing && lineFrom === state.doc.lineAt(closing.fenceStart).from ? 'close' : ''
           ranges.push({ from: lineFrom, to: lineFrom, deco: Decoration.line({
             class: cls,
             attributes: { 'data-code-block': String(node.from), 'data-code-fence': fence },
@@ -1588,7 +1683,9 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
           const fence = node.node.parent
           // 整块 Mermaid 替换与围栏空替换同起点时，增量更新会只留下空块。
           if (node.name === 'CodeMark' && fence?.name === 'FencedCode' && mermaid.has(fence.from)) break
-          ranges.push({ from, to, deco: active ? MARK({ class: 'cm-md-marker' }) : hide(from, to) })
+          // 正在亲手敲的收尾围栏照常显示；其余收尾围栏由代码块整行收起或留作空行。
+          const typed = node.name === 'CodeMark' && fence?.name === 'FencedCode' && typingClosingMark(state, fence, from)
+          ranges.push({ from, to, deco: active || typed ? MARK({ class: 'cm-md-marker' }) : hide(from, to) })
           break
         }
         case 'CodeInfo': {
@@ -1729,13 +1826,14 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   }
 
   const mathRanges = /[$\\]/.test(text) ? scanDocumentMath(text, excluded, tableBounds.tables, tableBounds.cells) : []
-  collectBlocks(state, ranges, front, mathRanges)
+  const mermaid = collectMermaid(state, ranges, front, zones)
+  const tails: FenceTail[] = []
+  collectBlocks(state, ranges, front, mathRanges, mermaid, tails)
   collectLinks(state, ranges, front)
   collectFootnotes(state, text, ranges, front)
   collectHTML(state, ranges, front, zones)
   collectImages(state, ranges, front)
   collectPages(state, ranges, front)
-  const mermaid = collectMermaid(state, ranges, front, zones)
   collectInline(state, ranges, front, mermaid)
   collectFrontmatter(state, ranges, front, zones)
   collectTaskItems(state, ranges, front)
@@ -1753,10 +1851,42 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   // 表现是文件打开了但正文空白。
   ranges.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide || a.to - b.to)
   const builder = new RangeSetBuilder<Decoration>()
-  for (const r of ranges) builder.add(r.from, r.to, r.deco)
+  // 收起的收尾行里原有的行样式、容器前缀和围栏标记都不再画出来，只留整段替换。
+  const collapsed = tails.filter((tail) => !tail.empty)
+  let next = 0
+  for (const r of ranges) {
+    while (next < collapsed.length && collapsed[next].fenceEnd < r.from) next++
+    const tail = collapsed[next]
+    if (tail && r.from > tail.codeEnd && r.to <= tail.fenceEnd && !r.deco.spec.fenceTail) continue
+    builder.add(r.from, r.to, r.deco)
+  }
   const deco = builder.finish()
   zonesByDeco.set(deco, zones)
+  tailsByDeco.set(deco, tails)
   return deco
+}
+
+const tailsByDeco = new WeakMap<DecorationSet, FenceTail[]>()
+const tailAtoms = new WeakMap<DecorationSet, RangeSet<Decoration>>()
+
+/** 渲染时收起或留作空行的收尾围栏，按位置排好。 */
+export function hiddenFenceTails(state: EditorState): readonly FenceTail[] {
+  const deco = state.field(livePreviewField, false)
+  return deco ? tailsByDeco.get(deco) ?? [] : []
+}
+
+/** pos 落在哪个收尾围栏的隐藏区间里（含两端），没有返回 null。 */
+export function hiddenFenceTailAt(state: EditorState, pos: number): FenceTail | null {
+  const tails = hiddenFenceTails(state)
+  // 按 codeEnd 二分：取最后一个 codeEnd <= pos 的收尾围栏。
+  let low = 0, high = tails.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (tails[mid].codeEnd <= pos) low = mid + 1
+    else high = mid
+  }
+  const tail = tails[low - 1]
+  return tail && pos <= tail.atomEnd ? tail : null
 }
 
 /**
@@ -1781,7 +1911,8 @@ export const livePreviewField = StateField.define<DecorationSet>({
     if (!tr.docChanged && !flash && !parsed && !rebased && clean === wasClean) {
       if (!tr.selection) return deco
       const zones = zonesByDeco.get(deco) ?? []
-      if (activeZonesKey(tr.state, zones) === activeZonesKey(tr.startState, zones)) {
+      if (activeZonesKey(tr.state, zones) === activeZonesKey(tr.startState, zones)
+        && typingFenceKey(tr.state) === typingFenceKey(tr.startState)) {
         return deco
       }
     }
@@ -1795,8 +1926,20 @@ export const livePreviewField = StateField.define<DecorationSet>({
       tableBreakAtoms.set(decorations, atoms)
     }
     return atoms
+  }), EditorView.atomicRanges.of(view => {
+    const decorations = view.state.field(field)
+    let atoms = tailAtoms.get(decorations)
+    if (!atoms) {
+      atoms = RangeSet.of((tailsByDeco.get(decorations) ?? []).map((tail) =>
+        fenceTailAtom.range(tail.empty ? tail.fenceStart : tail.codeEnd, tail.atomEnd)), true)
+      tailAtoms.set(decorations, atoms)
+    }
+    return atoms
   })],
 })
+
+// 只当原子区间的区间值用，不参与绘制。
+const fenceTailAtom = Decoration.mark({})
 
 /** 只查这一行已有的装饰。没有画成结构的标记（例如代码块里的 >）仍可编辑。 */
 export function renderedLinePrefix(state: EditorState, line: Line): number {

@@ -15,6 +15,7 @@ import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
 import { undo, redo } from '@codemirror/commands'
 import { paragraphLayout } from './paragraph-layout'
+import { codeFence } from './code-fence'
 import { livePreview, setEditorFocus, setMeasureHost } from './live-preview'
 import { listInput } from './list-input'
 import { codeBlockSelectAll } from './code-select'
@@ -83,6 +84,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 「没改过的字节不许变」这条纪律。
     livePreview,
     paragraphLayout,
+    // 代码块的收尾围栏渲染时收起，光标不停进去（见 code-fence.ts）
+    codeFence,
     // 焦点变化要重算装饰：只有**正在编辑**的那一行才显示源码（见 live-preview 的 setEditorFocus）。
     // 用 DOM 事件而不是 EditorView.focusChangeEffect，是因为后者在创建时就已带焦点的编辑器上
     // 不会触发；下面创建完 view 之后补了一次初始值。
