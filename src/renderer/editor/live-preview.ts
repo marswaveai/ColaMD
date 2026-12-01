@@ -518,6 +518,9 @@ class MathWidget extends WidgetType {
  * list-renumber.ts 把序号写回文件，不是靠画出来的假数字）。
  */
 class ListBulletWidget extends WidgetType {
+  // 每次重建装饰都会新建圆点；不认同类为相等，CodeMirror 会把整篇的列表行都当成变了，
+  // 重画 DOM，视口外的行还会丢掉量好的高度改用估算，上方内容整体移位。
+  eq(other: WidgetType): boolean { return other instanceof ListBulletWidget }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
     span.className = 'cm-md-li-bullet'

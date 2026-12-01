@@ -733,6 +733,27 @@ try {
   for (let i = 0; i < 60 && await text() !== externallyWritten; i++) await sleep(100)
   check('外部文件更新刷新排版且保真', await text(), externallyWritten)
   check('外部更新后无额外空行', (await metrics()).filter(row => row.blank).length <= 1)
+
+  // 远处的编辑不能让上方没变的列表行失去已量好的高度：列表圆点每次重建都被当成新部件时，
+  // CodeMirror 会把这一行（连同并进来的空行和块间留白）改回估算高度，视口上方整体移位。
+  {
+    const filler = Array.from({ length: 300 }, (_, i) => `填充段落 ${i}，这里是一些文字。`).join('\n\n')
+    const doc = '开头段落\n\n- 列表里的代码\n\n  ```text\n  x\n  ```\n\n> - 引用里的列表\n>\n>   第二段\n\n' + filler + '\n'
+    await reset(doc)
+    await sleep(300)
+    const probe = `(() => { const at = n => v.lineBlockAt(v.state.doc.line(n).from).height; return [at(3), at(9)] })()`
+    // 不滚动，圆点所在行一直在视口里：远处插一个字后仍应是同一个 DOM 节点。
+    const bullet = await evaluate(`(window.__bullet = v.contentDOM.querySelector('.cm-md-li-bullet'), !!__bullet)`)
+    await evaluate(`v.dispatch({ changes: { from: v.state.doc.length, insert: '尾' }, userEvent: 'input.type' }); void 0`)
+    await sleep(300)
+    check('远处编辑不重建列表圆点', bullet && await evaluate('__bullet.isConnected && v.contentDOM.querySelector(".cm-md-li-bullet") === __bullet'))
+    const before = await evaluate(probe)
+    await evaluate('v.scrollDOM.scrollTop = v.scrollDOM.scrollHeight; void 0')
+    await sleep(300)
+    await evaluate(`v.dispatch({ changes: { from: v.state.doc.length, insert: '尾' }, userEvent: 'input.type' }); void 0`)
+    await sleep(300)
+    check('远处编辑后上方列表行保留量好的高度', JSON.stringify(await evaluate(probe)), JSON.stringify(before))
+  }
   const screenshotDir = process.argv[process.argv.indexOf('--screenshots') + 1]
   if (process.argv.includes('--screenshots') && screenshotDir) {
     mkdirSync(resolve(screenshotDir), { recursive: true })

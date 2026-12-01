@@ -27,6 +27,7 @@ interface Layout {
 }
 
 class Separator extends WidgetType {
+  eq(other: WidgetType): boolean { return other instanceof Separator }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
     span.className = 'cm-md-paragraph-separator'
