@@ -873,11 +873,11 @@ const tableLayout = ViewPlugin.fromClass(class {
   }
 }, { provide: plugin => EditorView.contentAttributes.of(view => ({ 'data-table-layout': view.plugin(plugin)?.id ?? '' })) })
 
-function tableAt(state: EditorState, pos: number): MarkdownTable | null {
-  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1)
+export function tableAt(state: EditorState, pos: number, tree = syntaxTree(state)): MarkdownTable | null {
+  let node: SyntaxNode | null = tree.resolveInner(pos, -1)
   while (node && node.name !== 'Table') node = node.parent
   if (!node) {
-    node = syntaxTree(state).resolveInner(pos, 1)
+    node = tree.resolveInner(pos, 1)
     while (node && node.name !== 'Table') node = node.parent
   }
   return node ? readTable(state, node) : null
@@ -1046,7 +1046,7 @@ function returnFromParagraph(view: EditorView, direction: number): boolean {
   return true
 }
 
-function currentCell(state: EditorState) {
+export function currentCell(state: EditorState) {
   if (pendingParagraph(state)) return null
   const head = state.selection.main.head
   const node = rowNodeAt(state, head)
@@ -1088,7 +1088,7 @@ function cellAssoc(cell: TableCell | undefined, head: number, state?: EditorStat
   return head === cell.end ? -1 : head === cell.start ? 1 : 0
 }
 
-function cellSelection(state: EditorState, table: MarkdownTable, row: number, column: number, offset: number | 'end' = 0, select = false, goalColumn?: number): TransactionSpec {
+export function cellSelection(state: EditorState, table: MarkdownTable, row: number, column: number, offset: number | 'end' = 0, select = false, goalColumn?: number): TransactionSpec {
   const target = table.rows[row]
   const cell = target.cells[column]
   const from = cell ? offset === 'end' ? cell.end : Math.max(cell.left, Math.min(cell.right, cell.start + offset)) : target.to
@@ -1125,7 +1125,7 @@ function editTable(view: EditorView, table: MarkdownTable, changes: ChangeSpec, 
   dispatchCellEdit(view, transaction)
 }
 
-function rowText(state: EditorState, table: MarkdownTable): string {
+export function rowText(state: EditorState, table: MarkdownTable): string {
   const line = state.doc.lineAt(table.delimiter.from)
   const prefix = state.sliceDoc(line.from, table.delimiter.from)
   return `${prefix}| ${table.align.map(() => '').join(' | ')} |`
@@ -1390,7 +1390,7 @@ function cellChange(state: EditorState, cell: TableCell, from: number, to: numbe
 type TextChange = { from: number; to: number; insert: string }
 
 /** 格线位置由调用方在拼接格子时记录，不能再由可能跨格的代码跨度反推。 */
-function rowEscapePositions(text: string, pipes: number[]): number[] | null {
+export function rowEscapePositions(text: string, pipes: number[]): number[] | null {
   const actual = tablePipes(text)
   if (actual.length === pipes.length && actual.every((pipe, index) => pipe === pipes[index])) return []
   const escapes: number[] = []
@@ -2566,8 +2566,16 @@ export const tableEditing = [
         return true
       }
       const current = currentCell(view.state)
-      const text = event.clipboardData?.getData('text/plain')
+      // 和 CodeMirror 自带粘贴一样，没有纯文本时取 text/uri-list（从浏览器地址栏拖、复制的网址）
+      const data = event.clipboardData
+      const text = data ? data.getData('text/plain') || data.getData('text/uri-list') : undefined
       if (!current || text === undefined || !view.state.facet(EditorView.editable) || view.state.readOnly) return false
+      // 剪贴板里没有文字（只有图片、只有 HTML）：格子里没有可粘的东西。不是「用空字符串替换选中的格子文字」，
+      // 也不能交给正文粘贴（HTML 转成的多行 Markdown 会拆开表格）
+      if (!text) {
+        event.preventDefault()
+        return true
+      }
       if (!text.includes('\t')) {
         const { from, to } = view.state.selection.main
         if (!insertCellText(view, from, to, text, 'input.paste')) return false

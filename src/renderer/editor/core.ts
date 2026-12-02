@@ -10,6 +10,7 @@
 // 验收脚本直接消费那一半，所以保真的证明不需要真实浏览器。
 
 import { tableEditing } from './table-editing'
+import { tableCommandKeymap } from './table-commands'
 import { containerPaste } from './paste-input'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
@@ -109,6 +110,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 检索高亮。面板靠 effect 改它，而 effect 得有 StateField 接住；
     // 不装这一条，检索面板会以为高亮画上了，实际什么也没发生。
     searchHighlightField,
+    // 表格里 ⌥↑ / ⌥↓ 移动行（右键菜单「移动」的快捷键）
+    tableCommandKeymap,
     tableEditing,
     tripleClickLineSelection,
     // 多行粘贴留在插入点所在的列表、引用和代码块里（见 paste-input.ts）

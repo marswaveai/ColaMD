@@ -7,7 +7,8 @@
 
 import { EditorView } from '@codemirror/view'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import type { EditorState } from '@codemirror/state'
+import { EditorState, Prec } from '@codemirror/state'
+import { isolateHistory } from '@codemirror/commands'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { bodyStart, continuationPrefix } from './copy-markdown'
 import { parseListLine } from './list-model'
@@ -95,7 +96,7 @@ function pastedMarkdown(state: EditorState, html: string): string | null {
   return htmlToMarkdown(html)
 }
 
-export const containerPaste = EditorView.domEventHandlers({
+const containerPasteHandler = EditorView.domEventHandlers({
   paste(event, view) {
     if (view.state.readOnly || !view.state.facet(EditorView.editable) || view.state.selection.ranges.length > 1) return false
     const markdown = pastedMarkdown(view.state, event.clipboardData?.getData('text/html') ?? '')
@@ -115,3 +116,26 @@ export const containerPaste = EditorView.domEventHandlers({
     return true
   },
 })
+
+/**
+ * 粘贴是单独的一步撤销，不和紧接着的打字合并（CodeMirror 默认按时间把相邻输入并成一步）。
+ * 所有粘贴路径都标 input.paste：快捷键、右键菜单、表格格子、这里的容器粘贴，在这一处统一。
+ */
+const pasteUndoStep = EditorState.transactionExtender.of(tr =>
+  tr.isUserEvent('input.paste') && tr.annotation(isolateHistory) === undefined ? { annotations: isolateHistory.of('full') } : null)
+
+/**
+ * 前面的处理器都没接手（HTML 没转换成 Markdown，比如在代码块里；剪贴板只有图片）时，
+ * CodeMirror 自带的粘贴会取 text/plain 或 text/uri-list，取不到就用空字符串替换选区——把选中的字删掉。
+ * 没有可插入的文字就什么都不做。Prec.lowest 仍在 CodeMirror 自带处理之前（自带处理排在所有扩展之后）。
+ */
+const emptyPasteGuard = Prec.lowest(EditorView.domEventHandlers({
+  paste(event) {
+    const data = event.clipboardData
+    if (!data || data.getData('text/plain') || data.getData('text/uri-list')) return false
+    event.preventDefault()
+    return true
+  },
+}))
+
+export const containerPaste = [containerPasteHandler, pasteUndoStep, emptyPasteGuard]

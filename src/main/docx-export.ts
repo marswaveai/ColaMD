@@ -1,6 +1,7 @@
 import { nativeImage, type NativeImage } from 'electron'
-import { basename, dirname, extname, isAbsolute, resolve } from 'path'
-import { fileURLToPath } from 'url'
+import { basename, extname } from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
+import { resolveImageUrl } from '../shared/resolve-image-url'
 import { mermaidCode, parseMarkdownForWord, type MarkdownNode } from '../shared/markdown-for-word'
 import {
   AlignmentType,
@@ -137,11 +138,11 @@ function inlineRuns(nodes: MarkdownNode[] | undefined, style: { bold?: boolean; 
 }
 
 function imagePath(url: string, sourcePath: string | null): string | null {
-  if (/^(https?:|data:|blob:)/i.test(url)) return null
+  // remark 已完成 Markdown 转义。与渲染共用图片地址解析，再还原本地路径。
+  const base = sourcePath ? pathToFileURL(sourcePath).href : url.startsWith('/') ? 'file:///' : null
+  const resolved = resolveImageUrl(url, base)
   try {
-    if (/^file:/i.test(url)) return fileURLToPath(url)
-    if (!sourcePath) return null
-    return isAbsolute(url) ? url : resolve(dirname(sourcePath), decodeURIComponent(url))
+    return /^file:/i.test(resolved) ? fileURLToPath(resolved) : null
   } catch {
     return null
   }

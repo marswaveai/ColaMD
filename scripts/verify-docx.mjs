@@ -30,16 +30,22 @@ function check(name, ok, detail = '') {
 }
 
 // 主进程模块 import 了 electron（nativeImage）。这个脚本在纯 node 里跑，给一个桩：
-// 代码块那条路径根本不碰图片，桩只需要存在。
+// 记录交给原生图片加载器的路径，以便在 Node 验证文件地址。
 const stub = join(WORK, 'electron-stub.cjs')
 writeFileSync(stub, `module.exports = { nativeImage: {
   createFromDataURL: (url) => ({ isEmpty: () => false, getSize: () => ({ width: 40, height: 16 }),
     toPNG: () => Buffer.from(url.split(',')[1], 'base64') }),
-  createFromPath: () => ({ isEmpty: () => true }),
+  createFromPath: (path) => { (globalThis.docxImagePaths ??= []).push(path); return { isEmpty: () => true } },
 } }
 `)
 const bundle = join(WORK, 'docx-export.cjs')
-execFileSync('npx', ['esbuild', join(APP, 'src/main/docx-export.ts'), '--bundle', '--platform=node',
+const entry = join(WORK, 'verify-entry.ts')
+writeFileSync(entry, [
+  'export { markdownToDocx } from ' + JSON.stringify(join(APP, 'src/main/docx-export.ts')),
+  'export { resolveImageUrl } from ' + JSON.stringify(join(APP, 'src/shared/resolve-image-url.ts')),
+  'export { parseLinkDestination } from ' + JSON.stringify(join(APP, 'src/shared/link-destination.ts')),
+].join('\n'))
+execFileSync('npx', ['esbuild', entry, '--bundle', '--platform=node',
   '--format=cjs', `--alias:electron=${stub}`, `--outfile=${bundle}`, '--log-level=error'], { cwd: APP })
 
 const CODE = ['{', '  "key": "值",', '', '  "nested": {', '    "a": 1', '  }', '}'].join('\n')
@@ -59,7 +65,69 @@ const fixture = [
 ].join('\n')
 
 const require_ = createRequire(import.meta.url)
-const { markdownToDocx } = require_(bundle)
+const { markdownToDocx, resolveImageUrl, parseLinkDestination } = require_(bundle)
+
+for (const [raw, expected] of [
+  ['<https://a.test/x(a)>', 'https://a.test/x(a)'],
+  [String.raw`https://a.test/x\(a\)?p=1&amp;q=&#x32;`, 'https://a.test/x(a)?p=1&q=2'],
+  [String.raw`https://a.test/?q=\&amp;&amp;lt;&copy;`, 'https://a.test/?q=&amp;&lt;©'],
+  [String.raw`https://a.test/\<literal\>`, 'https://a.test/<literal>'],
+]) check(`链接目标按 CommonMark 解码 ${raw}`, parseLinkDestination(raw) === expected)
+
+const imageBase = 'file:///notes/source.md'
+for (const [raw, url, localPath, windows] of [
+  ['pics/cat.png', 'file:///notes/pics/cat.png', '/notes/pics/cat.png', false],
+  ['pics/a%23b%26c.png', 'file:///notes/pics/a%23b%26c.png', '/notes/pics/a#b&c.png', false],
+  ['/pics/a#b.png', 'file:///pics/a%23b.png', '/pics/a#b.png', false],
+  ['/pics/a?b.png', 'file:///pics/a%3Fb.png', '/pics/a?b.png', false],
+  ['/pics/a%20b.svg#icon', 'file:///pics/a%20b.svg#icon', '/pics/a b.svg', false],
+  ['/pics/a%20b.svg?size=1', 'file:///pics/a%20b.svg?size=1', '/pics/a b.svg', false],
+  ['/pics/a%XX#icon', 'file:///pics/a%25XX%23icon', '/pics/a%XX#icon', false],
+  ['/pics/100%.png', 'file:///pics/100%25.png', '/pics/100%.png', false],
+  ['/pics/a%23b%3Fc%25.png', 'file:///pics/a%23b%3Fc%25.png', '/pics/a#b?c%.png', false],
+  ['file:///pics/a%23b.png?size=1#anchor', 'file:///pics/a%23b.png?size=1#anchor', '/pics/a#b.png', false],
+  ['/pics/cat.png', 'file:///pics/cat.png', '/pics/cat.png', false],
+  ['D:/pics/cat.png', 'file:///D:/pics/cat.png', String.raw`D:\pics\cat.png`, true],
+  [String.raw`D:\pics\cat.png`, 'file:///D:/pics/cat.png', String.raw`D:\pics\cat.png`, true],
+  ['file:///D:/pics/cat.png', 'file:///D:/pics/cat.png', String.raw`D:\pics\cat.png`, true],
+  ['//server/share/cat.png', 'file://server/share/cat.png', String.raw`\\server\share\cat.png`, true],
+  [String.raw`\\server\share\cat.png`, 'file://server/share/cat.png', String.raw`\\server\share\cat.png`, true],
+]) {
+  const resolved = resolveImageUrl(raw, imageBase)
+  check(`解析图片目标 ${raw}`, resolved === url && fileURLToPath(resolved, { windows }) === localPath)
+}
+
+check('无文档网址时保留网页根路径，并补齐旧绝对路径的转义',
+  resolveImageUrl('/images/logo.png', null) === '/images/logo.png'
+  && resolveImageUrl('/pics/a#b%.png', null) === '/pics/a%23b%25.png')
+
+globalThis.docxImagePaths = []
+await markdownToDocx({
+  content: ['pics/cat.png', 'pics/a%23b%26c.png', 'D:/pics/cat.png', String.raw`D:\pics\cat.png`,
+    'file:///D:/pics/cat.png', '//server/share/cat.png', String.raw`\\\\server\share\cat.png`]
+    .map(url => `![图](${url})`).join('\n\n'),
+  sourcePath: join(WORK, 'source.md'),
+})
+const drivePath = fileURLToPath('file:///D:/pics/cat.png')
+const uncPaths = process.platform === 'win32' ? Array(2).fill(fileURLToPath('file://server/share/cat.png')) : []
+check('Word 将图片网址还原成原生加载器使用的路径', JSON.stringify(globalThis.docxImagePaths) === JSON.stringify([
+  join(WORK, 'pics', 'cat.png'), join(WORK, 'pics', 'a#b&c.png'), ...Array(3).fill(drivePath), ...uncPaths,
+]), JSON.stringify(globalThis.docxImagePaths))
+// 实际文件：Word 的加载路径要与文档渲染 URL 指向同一个文件。
+const fileNames = ['a#b.png', '100%.png', 'a#b%.png']
+if (process.platform !== 'win32') fileNames.push('a?b.png')
+const legacyPaths = fileNames.map(name => join(WORK, name))
+const sourceFile = join(WORK, 'source.md')
+for (const path of legacyPaths) writeFileSync(path, '')
+for (const sourcePath of [sourceFile, null]) {
+  globalThis.docxImagePaths = []
+  await markdownToDocx({
+    content: legacyPaths.map(path => `![图](<${path}>)`).join('\n\n'),
+    sourcePath,
+  })
+  check(`Word 保留原生绝对路径中的 # ? %（${sourcePath ? '已保存' : '未保存'}文档）`,
+    JSON.stringify(globalThis.docxImagePaths) === JSON.stringify(legacyPaths), JSON.stringify(globalThis.docxImagePaths))
+}
 const docxPath = join(WORK, 'out.docx')
 writeFileSync(docxPath, await markdownToDocx({ content: fixture, sourcePath: null }))
 

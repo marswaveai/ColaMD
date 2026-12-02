@@ -1,9 +1,11 @@
-import { createEditor, finishEditorComposition, focusEditor, getMarkdown, getEditorView, getEditorScroller, onEditorJumpPhase, setMarkdown, setEditorEditable, getEditorState, restoreEditorState, applyMarkdownStyle, runFormatCommand, jumpToLine, jumpToHeading, setCleanExport, setDocumentFileUrl, remeasureEditor, type FormatCommandId } from './editor/editor'
+import { createEditor, finishEditorComposition, focusEditor, getMarkdown, getEditorView, getEditorScroller, onEditorJumpPhase, setMarkdown, setEditorEditable, getEditorState, restoreEditorState, applyMarkdownStyle, runFormatCommand, runEditorCommand, runContextMenuCommand, invalidateContextMenu, registerSurface, jumpToLine, jumpToHeading, setCleanExport, setDocumentFileUrl, remeasureEditor, type FormatCommandId } from './editor/editor'
 import { documentStats } from './editor/statistics'
 import { markdownForWord } from './editor/mermaid-export'
 import { exportImageHTML, prepareDiagramExport } from './editor/mermaid-bridge'
 import { jumpToSourceLine, sourceLineTops, sourcePositionTop } from './editor/source-line'
+import { headingAnchorLine } from './editor/heading-anchor'
 import { bindSourceTab } from './editor/source-input'
+import { bindSourceSurface, type SourceSurface } from './editor/source-surface'
 import { EditorView } from '@codemirror/view'
 import { documentHTMLFrom } from './editor/clean-html'
 import { isPresenting, startSlideshow, stopSlideshow } from './slideshow'
@@ -19,6 +21,7 @@ import './themes/editor-preview.css'
 import './themes/document.css'
 
 let sourceModeActive = false
+let sourceSurface: SourceSurface | null = null
 const editorEl = () => document.getElementById('editor') as HTMLElement
 // 正文的滚动在 .cm-scroller 上，不在 #editor 上；见 editor.ts 的 getEditorScroller。
 const editorScroller = () => getEditorScroller() ?? editorEl()
@@ -606,6 +609,7 @@ async function refreshDocumentFileUrl(): Promise<void> {
 
 async function activateTab(id: string): Promise<void> {
   if (switchingTab || id === activeTabId) return
+  invalidateContextMenu()
   if (isPresenting()) stopSlideshow()
   const target = tabs.find((tab) => tab.id === id)
   if (!target) return
@@ -1668,6 +1672,7 @@ async function refreshSiblings(): Promise<void> {
 }
 
 function enterSourceMode(content: string, ratio = 0): void {
+  invalidateContextMenu()
   sourceModeActive = true
   editorEl().classList.add('hidden')
   const ta = sourceEl()
@@ -1678,6 +1683,7 @@ function enterSourceMode(content: string, ratio = 0): void {
 }
 
 function exitSourceMode(): void {
+  invalidateContextMenu()
   invalidateExport()
   sourceModeActive = false
   editorEl().classList.remove('hidden')
@@ -1698,6 +1704,8 @@ function takeFrontmatter(fileText: string): string {
 }
 
 function setContent(content: string, flushHistory = false): void {
+  // 整篇换掉（打开、外部改写后重载）：菜单开着时发生，旧菜单的项不能落到新内容上
+  invalidateContextMenu()
   invalidateExport()
   const body = takeFrontmatter(content)
   if (body.length >= LARGE_DOCUMENT_SOURCE_THRESHOLD) {
@@ -2041,7 +2049,17 @@ async function init(): Promise<void> {
     if (delta === 0) resetEditorFontSize()
     else stepEditorFontSize(delta)
   })
-  api.onFormatCommand((id) => runFormatCommand(id as FormatCommandId))
+  // 菜单命令交给当前看得见的那个编辑面：源码模式下是文本框（见 source-surface.ts）
+  api.onFormatCommand((id) => {
+    if (sourceModeActive) sourceSurface?.runFormat(id as FormatCommandId)
+    else runFormatCommand(id as FormatCommandId)
+  })
+  api.onEditorCommand((id, session) => {
+    // 右键菜单的项带着会话编号，会话自己知道是哪个编辑面；菜单栏的项作用在看得见的编辑面上
+    if (session !== undefined) runContextMenuCommand(id, session)
+    else if (sourceModeActive) sourceSurface?.runCommand(id)
+    else runEditorCommand(id)
+  })
   updateUiLanguage()
 
   await createEditor('editor', undefined, () => {
@@ -2051,6 +2069,8 @@ async function init(): Promise<void> {
     scheduleOutlineUpdate()
   })
   updateWordCount()
+  const editorView = getEditorView()
+  if (editorView) registerSurface(editorView, { visible: () => !sourceModeActive, sync: () => {}, focus: () => editorView.focus(), element: () => editorView.dom, jumpToHeading })
   editorReady = true
   resetDirty()
 
@@ -2116,6 +2136,13 @@ async function init(): Promise<void> {
   sourceToggleBtnEl().addEventListener('click', toggleSourceMode)
   api.onToggleSourceMode(() => toggleSourceMode())
   bindSourceTab(sourceEl())
+  sourceSurface = bindSourceSurface(sourceEl(), {
+    active: () => sourceModeActive,
+    jumpToHeading: (fragment) => {
+      const line = headingAnchorLine(sourceEl().value, fragment)
+      if (line !== null) jumpToSourceLine(sourceEl(), line + 1)
+    },
+  })
   // Source-mode edits update the word count and mark the doc dirty in real time
   sourceEl().addEventListener('input', () => {
     setDirty()

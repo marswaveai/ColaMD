@@ -14,6 +14,7 @@ import { EditorView } from '@codemirror/view'
 import { createEditorCore, getEditorHandle, type EditorHandle } from './core'
 import { finishTableComposition } from './table-editing'
 import { COPY_MARKER } from './paste-input'
+import { installContextMenu, runEditorCommand as runMenuCommand } from './context-menu'
 import { footnoteDefinitions } from './footnotes'
 import { selectionHTMLFrom } from './clean-html'
 import { renderWholeDocument, restoreViewport } from '../print-layout'
@@ -123,9 +124,19 @@ export type { FormatCommandId }
 
 export function runFormatCommand(id: FormatCommandId): void {
   const view = getEditorHandle()?.getView()
-  if (!view) return
+  if (!view?.hasFocus) return
   runFormat(view, id)
 }
+
+/** 菜单栏送来的编辑命令（见 context-menu.ts）。 */
+export function runEditorCommand(id: string): void {
+  const view = getEditorHandle()?.getView()
+  if (!view) return
+  runMenuCommand(view, id)
+}
+
+export { runContextMenuCommand } from './context-menu'
+export { invalidateContextMenu, registerSurface } from './surfaces'
 
 // --- 生命周期 ---
 
@@ -237,6 +248,7 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
 
   setupFootnotePreview(root)
   setupRichCopy(root)
+  installContextMenu(root, view, { copyText })
 
   // 代码块右上角的复制按钮：把围栏里的代码原样写进剪贴板
   root.addEventListener('click', (e) => {

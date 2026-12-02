@@ -64,25 +64,44 @@ function findUnescaped(src: string, needle: string, from: number): number {
   return -1
 }
 
+export function hasMathDelimiter(text: string): boolean {
+  return /\$|\\[([]/.test(text)
+}
+
 /**
  * 扫描一整篇文本，返回所有公式区间。
  * excluded 里的区间会被当成空白，用于排除代码块与属性区。
  */
-export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
+export function scanMath(
+  text: string, excluded: Excluded[] = [],
+): MathRange[] {
+  if (!hasMathDelimiter(text)) return []
   const src = mask(text, excluded)
   const out: MathRange[] = []
   const len = src.length
   let i = 0
+  let parenEnd: ReturnType<typeof latexEndFinder> | undefined
+  let bracketEnd: ReturnType<typeof latexEndFinder> | undefined
+  let hasSignal: ReturnType<typeof latexSignalFinder> | undefined
 
   while (i < len) {
     const ch = src[i]
 
     // LaTeX 定界符 `\[...\]`（块）与 `\(...\)`（行内）：GPT 等模型默认这样输出
     if (ch === '\\' && (src[i + 1] === '[' || src[i + 1] === '(')) {
-      const hit = scanLatexDelim(src, i)
-      if (hit) {
-        out.push(hit)
-        i = hit.to
+      const bracket = src[i + 1] === '['
+      const body = i + 2
+      const end = bracket ? (bracketEnd ??= latexEndFinder(src, true))(body)
+        : (parenEnd ??= latexEndFinder(src, false))(body)
+      if (end < len && end !== -1 && (bracket || (!isSpace(src[body]) && !isSpace(src[end - 1]))) &&
+          (hasSignal ??= latexSignalFinder(src))(body, end)) {
+        out.push({
+          from: i,
+          to: end + 2,
+          code: text.slice(body, end),
+          block: bracket && isLineStart(src, i) && isLineEnd(src, end + 1),
+        })
+        i = end + 2
         continue
       }
     }
@@ -104,7 +123,7 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
         out.push({
           from: i,
           to: close + 2,
-          code: src.slice(i + 2, close),
+          code: text.slice(i + 2, close),
           block: isLineStart(src, i) && isLineEnd(src, close + 1),
         })
         i = close + 2
@@ -130,7 +149,6 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
       if (slashes % 2 === 0 && !isSpace(src[j - 1]) && !isDigit(src[j + 1])) close = j
       break
     }
-
     if (close === -1) {
       i++
       continue
@@ -138,7 +156,7 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
     out.push({
       from: i,
       to: close + 1,
-      code: src.slice(i + 1, close),
+      code: text.slice(i + 1, close),
       block: isLineStart(src, i) && isLineEnd(src, close),
     })
     i = close + 1
@@ -153,43 +171,44 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
  * 不能判成公式，否则会误伤普通文字。只认有 LaTeX 命令、上下标、等号、比较号、
  * 花括号或四则运算的内容。
  */
-const LATEX_SIGNAL = /\\[A-Za-z]|[\^_=<>{}]|\d\s*[+\-*/]\s*\d/
-
-/**
- * 从 pos（一个反斜杠）起尝试识别 `\[...\]` 或 `\(...\)`，失败返回 null。
- * 块形式的 `\[` 可以跨行，但不跨空行；行内形式只能在一行内。内容必须有公式信号。
- */
-function scanLatexDelim(src: string, pos: number): MathRange | null {
-  const open = src[pos + 1]
-  const close = open === '[' ? '\\]' : '\\)'
-  const bodyStart = pos + 2
-  let end = -1
-  let j = bodyStart
-  while (j < src.length) {
-    if (src[j] === '\\' && src.startsWith(close, j)) {
-      end = j
-      break
+function latexSignalFinder(src: string) {
+  const signal = /\\[A-Za-z]|[\^_=<>{}]|\d\s*[+\-*/]\s*\d/g
+  let next = -1
+  return (from: number, to: number): boolean => {
+    if (next < from) {
+      signal.lastIndex = from
+      next = signal.exec(src)?.index ?? src.length
     }
-    if (src[j] === '\\') {
-      j += 2
-      continue
-    }
-    if (open === '(' && src[j] === '\n') return null
-    if (open === '[' && src[j] === '\n' && /^\n[ \t]*\n/.test(src.slice(j, j + 256))) return null
-    j++
+    // 匹配不会跨过反斜杠加闭括号组成的闭定界符。
+    return next < to
   }
-  if (end === -1) return null
+}
 
-  const code = src.slice(bodyStart, end)
-  if (!code.trim() || !LATEX_SIGNAL.test(code)) return null
-  // 行内形式：开头后不能紧跟空白，结尾前不能紧贴空白（与 `$...$` 的规则一致）
-  if (open === '(' && (isSpace(code[0]) || isSpace(code[code.length - 1]))) return null
-
-  return {
-    from: pos,
-    to: end + close.length,
-    code,
-    block: open === '[' && isLineStart(src, pos) && isLineEnd(src, end + close.length - 1),
+/** 同类开定界符共用下一处闭定界符或断行屏障，查找总是向前推进。 */
+function latexEndFinder(src: string, bracket: boolean) {
+  const close = bracket ? '\\]' : '\\)'
+  const tokens = /\\[\s\S]?|\n/g
+  let stop = -1
+  let closed = false
+  return (from: number): number => {
+    if (stop < from) {
+      tokens.lastIndex = from
+      stop = src.length
+      closed = false
+      for (let match = tokens.exec(src); match; match = tokens.exec(src)) {
+        if (match[0] === close) {
+          stop = match.index
+          closed = true
+          break
+        }
+        // 保留既有空行检测的 256 字符窗口和反斜杠跳过规则。
+        if (match[0] === '\n' && (!bracket || /^\n[ \t]*\n/.test(src.slice(match.index, match.index + 256)))) {
+          stop = match.index
+          break
+        }
+      }
+    }
+    return closed || stop === src.length ? stop : -1
   }
 }
 

@@ -27,7 +27,8 @@ import { EditorSelection, EditorState, MapMode, Prec, RangeSet, RangeSetBuilder,
 import { forceParsing, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import katex from 'katex'
-import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRange } from './math-scan'
+import { excludedRanges, frontmatterRange, hasMathDelimiter, type Excluded, type MathRange } from './math-scan'
+import { cachedDocumentMath, collectTableBounds, mergedExclusions, scanDocumentMath } from './document-math'
 import { inlineMathClickOffset } from './inline-math-click'
 import { QUOTE_PREFIX_RE, countQuotes, expandIndent, containerIndentLength, isEmptyListCode, parseListLine, structuralPrefixLength } from './list-model'
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
@@ -35,7 +36,10 @@ import { mermaidFenceBody } from './mermaid-fence'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
+import { parseLinkDestination } from '../../shared/link-destination'
+import { resolveImageUrl } from '../../shared/resolve-image-url'
 import { unescapeTablePipes } from '../../shared/markdown-tables'
+import { linkRevealed, revealedLinkField } from './link-reveal'
 
 /** 给区间加样式类，不隐藏任何字符。 */
 const MARK = Decoration.mark.bind(Decoration)
@@ -408,20 +412,17 @@ export function setImageUrlResolver(resolver: ImageUrlResolver | null): void {
 
 /** 把文件里的图片地址解析成浏览器能加载的地址。 */
 function resolveImageSrc(raw: string, base: string | null): string {
-  const value = raw.trim().replace(/^<|>$/g, '')
-  const custom = imageUrlResolver?.(value, base)
-  if (custom != null) return custom
-  if (/^(?:https?:|file:|data:|blob:)/i.test(value)) return value
-  if (!base) return value
-  try {
-    return new URL(value.replaceAll('\\', '/'), base).href
-  } catch {
-    return value
-  }
+  const value = parseLinkDestination(raw.trim())
+  return imageUrlResolver?.(value, base) ?? resolveImageUrl(value, base)
+}
+
+/** 文件里写的图片地址，按当前文档解析成可加载的地址（源码模式的右键菜单用）。 */
+export function documentImageUrl(raw: string): string {
+  return resolveImageSrc(raw, documentFileUrl)
 }
 
 /** `![alt](src)` / `![alt](<src> "title")`。解析不了就返回 null，退回源码。 */
-function parseImage(source: string): { alt: string; src: string } | null {
+export function parseImage(source: string): { alt: string; src: string } | null {
   const match = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)$/.exec(source.trim())
   if (!match) return null
   return { alt: match[1], src: match[2] }
@@ -849,34 +850,6 @@ const inlineMathAtomicRanges = EditorView.atomicRanges.of(view => {
 /** `==高亮==` 的匹配。不吃跨行，也不吃空的 `====`。 */
 const HIGHLIGHT_RE = /(?<![=])==(?!=)([^=\n]+?)==(?!=)/g
 
-function collectTableBounds(tree: ReturnType<typeof syntaxTree>, front: Excluded | null): { tables: Excluded[]; cells: Excluded[] } {
-  const tables: Excluded[] = []
-  const cells: Excluded[] = []
-  tree.iterate({
-    enter: (node) => {
-      if (front && node.from < front.to) return false
-      if (node.name === 'Table') {
-        tables.push({ from: node.from, to: node.to })
-      } else if (node.name === 'TableCell') {
-        cells.push({ from: node.from, to: node.to })
-        return false
-      }
-    },
-  })
-  return { tables, cells }
-}
-
-// 语法树按起点有序，但属性区和代码可能重叠。先合并，随后按终点二分。
-function mergedExclusions(ranges: Excluded[]): Excluded[] {
-  const result: Excluded[] = []
-  for (const range of ranges) {
-    const last = result.at(-1)
-    if (last && range.from <= last.to) last.to = Math.max(last.to, range.to)
-    else result.push({ ...range })
-  }
-  return result
-}
-
 function firstOverlap(ranges: Excluded[], start: number): number {
   let lo = 0, hi = ranges.length
   while (lo < hi) {
@@ -885,33 +858,6 @@ function firstOverlap(ranges: Excluded[], start: number): number {
     else hi = mid
   }
   return lo
-}
-
-function sliceExcluded(excluded: Excluded[], from: number, to: number): Excluded[] {
-  const out: Excluded[] = []
-  for (let i = firstOverlap(excluded, from); i < excluded.length; i++) {
-    const e = excluded[i]
-    if (e.from >= to) break
-    out.push({ from: Math.max(e.from, from) - from, to: Math.min(e.to, to) - from })
-  }
-  return out
-}
-
-function scanDocumentMath(text: string, excluded: Excluded[], tables: Excluded[], cells: Excluded[]): MathRange[] {
-  if (!tables.length) return scanMath(text, excluded)
-  // 表外排除整张表格，表内逐格独立扫描，避免公式跨 `|` 格线或跨表格行配对破坏列结构。
-  const out = scanMath(text, [...excluded, ...tables])
-  for (const cell of cells) {
-    const slice = text.slice(cell.from, cell.to)
-    if (!/[$\\]/.test(slice)) continue
-    const inner = scanMath(slice, sliceExcluded(excluded, cell.from, cell.to))
-    for (const r of inner) {
-      // 格内的 `\|` 是表格层的转义，交给 KaTeX 前按 GFM 还原，否则会画成 ‖。
-      out.push({ from: cell.from + r.from, to: cell.from + r.to, code: unescapeTablePipes(r.code), block: false })
-    }
-  }
-  out.sort((a, b) => a.from - b.from)
-  return out
 }
 
 function collectHighlight(
@@ -1162,9 +1108,10 @@ function collectLinks(state: EditorState, ranges: DecorationRange[], front: Rang
     // 前者保持原样，后者交给脚注那一节画。
     const text = linkTextRange(state, node.node)
     if (!text) return false
-    if (isActiveRange(state, node.from, node.to)) return false
+    // 「编辑链接」临时露出这一条的源码
+    if (linkRevealed(state, node.from, node.to)) return false
     const url = node.node.getChild('URL')!
-    const href = state.doc.sliceString(url.from, url.to)
+    const href = parseLinkDestination(state.doc.sliceString(url.from, url.to))
     ranges.push({ from: node.from, to: text.from, deco: hiddenOpening })
     ranges.push({ from: text.to, to: node.to, deco: hiddenClosing })
     ranges.push({
@@ -1842,7 +1789,8 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   const ranges: DecorationRange[] = []
   const zones: ActiveZone[] = []
   const text = state.doc.toString()
-  const needsScan = /[$\\]|==/.test(text)
+  const mayContainMath = hasMathDelimiter(text)
+  const needsScan = mayContainMath || text.includes('==')
   const tree = syntaxTree(state)
   const excluded = needsScan ? mergedExclusions(excludedRanges(text, tree)) : []
   // 属性区的区间要算一次、多处用：压淡它、把它里面的 YAML 排出 markdown 排版、
@@ -1854,7 +1802,8 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
     ranges.push({ from: flash.from, to: flash.to, deco: MARK({ class: 'cm-md-jump-flash' }) })
   }
 
-  const mathRanges = /[$\\]/.test(text) ? scanDocumentMath(text, excluded, tableBounds.tables, tableBounds.cells) : []
+  const mathRanges = cachedDocumentMath(state.doc, tree, () =>
+    mayContainMath ? scanDocumentMath(text, excluded, tableBounds.tables, tableBounds.cells) : [])
   const mermaid = text.includes('mermaid') ? collectMermaid(state, ranges, front, zones) : new Set<number>()
   const tails: FenceTail[] = []
   const breaks: number[] = []
@@ -1939,7 +1888,8 @@ export const livePreviewField = StateField.define<DecorationSet>({
     const rebased = tr.effects.some((effect) => effect.is(setDocumentFileUrlEffect))
     const clean = tr.state.field(cleanExportField, false) ?? false
     const wasClean = tr.startState.field(cleanExportField, false) ?? false
-    if (!tr.docChanged && !flash && !parsed && !rebased && clean === wasClean) {
+    const revealChanged = tr.state.field(revealedLinkField, false) !== tr.startState.field(revealedLinkField, false)
+    if (!tr.docChanged && !flash && !parsed && !rebased && !revealChanged && clean === wasClean) {
       if (!tr.selection) return deco
       const zones = zonesByDeco.get(deco) ?? []
       if (activeZonesKey(tr.state, zones) === activeZonesKey(tr.startState, zones)
@@ -2219,6 +2169,7 @@ const parseRefresh = ViewPlugin.fromClass(class {
 // `parseRefresh` 负责在解析推进后叫它重算。
 export const livePreview: Extension = [
   editorFocusField,
+  revealedLinkField,
   cleanExportField,
   documentFileUrlField,
   livePreviewField,

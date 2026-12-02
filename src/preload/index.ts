@@ -1,4 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+// 菜单描述的结构见 src/shared/editor-menu.ts；preload 的 rootDir 够不到 shared，这里按不透明数据转交
+type EditorMenuItem = object
+interface EditorMenuRequest {
+  session: number
+  anchor?: { x: number; y: number }
+  image?: { src: string; point?: { x: number; y: number } }
+}
 
 export interface SiblingFile {
   name: string
@@ -30,6 +37,13 @@ export interface ElectronAPI {
   getFileManagerName: () => Promise<FileManagerName>
   revealFile: () => Promise<boolean>
   showEntryContextMenu: (path: string, kind: 'file' | 'directory') => Promise<void>
+  showEditorContextMenu: (items: EditorMenuItem[], request: EditorMenuRequest) => Promise<void>
+  pickImage: () => Promise<string | null>
+  editorImageAction: (action: 'reveal' | 'copy', session: number) => Promise<void>
+  /** 右键菜单的「粘贴」：只在这次菜单会话仍有效时读剪贴板 */
+  readEditorClipboard: (session: number) => Promise<{ text: string; html: string } | null>
+  /** 菜单命令；来自右键菜单的带上那次菜单的编号，来自菜单栏的没有 */
+  onEditorCommand: (callback: (id: string, session?: number) => void) => void
   renameFile: (path: string, name: string) => Promise<{ path?: string; error?: string }>
   onRequestRenameFile: (callback: (path: string) => void) => void
   onFileRenamed: (callback: (data: { oldPath: string; newPath: string; fileUrl: string }) => void) => void
@@ -114,6 +128,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFileManagerName: () => ipcRenderer.invoke('get-file-manager-name') as Promise<FileManagerName>,
   revealFile: () => ipcRenderer.invoke('reveal-file') as Promise<boolean>,
   showEntryContextMenu: (path: string, kind: 'file' | 'directory') => ipcRenderer.invoke('entry-context-menu', path, kind) as Promise<void>,
+  showEditorContextMenu: (items: EditorMenuItem[], request: EditorMenuRequest) => ipcRenderer.invoke('editor-context-menu', items, request) as Promise<void>,
+  pickImage: () => ipcRenderer.invoke('editor-pick-image') as Promise<string | null>,
+  editorImageAction: (action: 'reveal' | 'copy', session: number) => ipcRenderer.invoke('editor-image-action', action, session) as Promise<void>,
+  readEditorClipboard: (session: number) => ipcRenderer.invoke('editor-clipboard-read', session) as Promise<{ text: string; html: string } | null>,
+  onEditorCommand: (callback: (id: string, session?: number) => void) => {
+    ipcRenderer.on('editor:command', (_event, id: string, session?: number) => callback(id, session))
+  },
   renameFile: (path: string, name: string) => ipcRenderer.invoke('rename-file', path, name),
   onRequestRenameFile: (callback: (path: string) => void) => {
     ipcRenderer.on('request-rename-file', (_event, path: string) => callback(path))

@@ -134,6 +134,7 @@ function inlineHTML(node: Node, inheritedColor = ''): string {
     return withInlineStyle(node, childrenHTML(node, color))
   }
   if (classes.contains('cm-md-link')) {
+    // 渲染已按 CommonMark 解析目标；这里只做协议校验和 HTML 属性转义。
     const href = node.getAttribute('data-href') ?? ''
     // Resolve relative links against an inert base when checking the scheme.
     // Retain the original path and anchor in the exported HTML.

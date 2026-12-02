@@ -2,11 +2,13 @@ import { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, s
 import { execFile } from 'child_process'
 import { autoUpdater } from 'electron-updater'
 import { join, basename, dirname, extname, isAbsolute, resolve, relative, sep } from 'path'
+import { markdownImageUrl } from '../shared/image-url'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { appendFile, readFile, writeFile, readdir, copyFile, mkdir, stat } from 'fs/promises'
 import { watch, FSWatcher, existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'fs'
 import { resolveMarkdownLink } from './markdown-link'
 import { renameDocument } from './rename-file'
+import { EDITOR_MENU_ACCELERATORS, editorMenuLabel, isEditorCommandId, isEditorMenuLabel, type EditorMenuImage, type EditorMenuItem } from '../shared/editor-menu'
 
 const startupStartedAt = performance.now()
 const startupTraceEnabled = process.env.COLAMD_STARTUP_TRACE === '1'
@@ -904,6 +906,129 @@ ipcMain.handle('tab-context-menu', (event, payload: unknown) => {
 
 // Right-click menu for a file panel entry. Native menu on purpose: no custom
 // popup to theme, keep it accessible and platform familiar.
+// 正文右键菜单（#163）。渲染进程按光标所在的块给出菜单描述，这里只负责翻成系统原生菜单：
+// 两个平台用同一份内容，外观跟随系统（design.md「右键菜单」）。点了之后把命令送回渲染进程。
+
+interface EditorMenuSession { win: BrowserWindow; session: number; image: EditorMenuImage | null }
+
+/** 最近弹出的那次正文菜单。图片项只对它有效，渲染进程确认会话仍有效后才来要求执行。 */
+let lastEditorMenu: EditorMenuSession | null = null
+
+function runEditorMenuItem(menu: EditorMenuSession, id: string): void {
+  if (!menu.win.isDestroyed()) menu.win.webContents.send('editor:command', id, menu.session)
+}
+
+function editorMenuTemplate(menu: EditorMenuSession, items: unknown, zh: boolean, depth = 0): Electron.MenuItemConstructorOptions[] {
+  if (!Array.isArray(items) || depth > 2) return []
+  const template: Electron.MenuItemConstructorOptions[] = []
+  for (const raw of items.slice(0, 64) as EditorMenuItem[]) {
+    if (!raw || typeof raw !== 'object') continue
+    if (raw.separator) {
+      if (template.length > 0 && template[template.length - 1].type !== 'separator') template.push({ type: 'separator' })
+      continue
+    }
+    if (!isEditorMenuLabel(raw.label)) continue
+    const count = typeof raw.count === 'number' && Number.isInteger(raw.count) && raw.count > 0 ? raw.count : undefined
+    const label = raw.label === 'revealImage' ? revealLabel(zh) : editorMenuLabel(raw.label, zh, count)
+    const item: Electron.MenuItemConstructorOptions = { label, enabled: raw.enabled !== false }
+    const accelerator = EDITOR_MENU_ACCELERATORS[raw.label]
+    if (accelerator) {
+      // 只显示，不注册：快捷键由编辑器和菜单栏自己处理，这里注册会和它们抢
+      item.accelerator = accelerator
+      item.registerAccelerator = false
+    }
+    if (raw.checked !== undefined) {
+      item.type = 'checkbox'
+      item.checked = raw.checked === true
+    }
+    if (Array.isArray(raw.submenu)) {
+      item.submenu = editorMenuTemplate(menu, raw.submenu, zh, depth + 1)
+    } else if (isEditorCommandId(raw.id)) {
+      const id = raw.id
+      item.click = () => runEditorMenuItem(menu, id)
+    } else {
+      continue
+    }
+    template.push(item)
+  }
+  while (template.length > 0 && template[template.length - 1].type === 'separator') template.pop()
+  return template
+}
+
+function finitePoint(value: unknown): { x: number; y: number } | null {
+  const p = value as { x?: unknown; y?: unknown } | null
+  if (!p || typeof p !== 'object' || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null
+  return { x: Math.round(p.x as number), y: Math.round(p.y as number) }
+}
+
+ipcMain.handle('editor-context-menu', (event, items: unknown, request: unknown) => {
+  const win = getWinFromEvent(event)
+  // 只接受窗口主框架发来的请求
+  if (!win || event.senderFrame !== win.webContents.mainFrame) return
+  const req = (request && typeof request === 'object' ? request : {}) as { session?: unknown; anchor?: unknown; image?: unknown }
+  const session = Number.isSafeInteger(req.session) ? req.session as number : 0
+  const rawImage = req.image as { src?: unknown; point?: unknown } | null | undefined
+  const image = rawImage && typeof rawImage.src === 'string' && rawImage.src.length < 8192
+    ? { src: rawImage.src, point: finitePoint(rawImage.point) ?? undefined }
+    : null
+  const menu: EditorMenuSession = { win, session, image }
+  const template = editorMenuTemplate(menu, items, getPreferredLanguage() === 'zh')
+  if (template.length === 0) return
+  lastEditorMenu = menu
+  // 鼠标右键时菜单出在指针处；键盘打开（Shift+F10、菜单键）时出在光标下方
+  const anchor = finitePoint(req.anchor)
+  Menu.buildFromTemplate(template).popup({ window: win, ...(anchor ?? {}) })
+})
+
+// 右键菜单的「粘贴」：只在最近一次菜单、同一窗口、同一会话时读剪贴板（复制、剪切在渲染进程里同步完成）。
+ipcMain.handle('editor-clipboard-read', (event, session: unknown) => {
+  const win = getWinFromEvent(event)
+  const menu = lastEditorMenu
+  if (!win || event.senderFrame !== win.webContents.mainFrame || !menu || menu.win !== win || menu.session !== session) return null
+  return readClipboardTextAndHTML()
+})
+
+async function readClipboardTextAndHTML(): Promise<{ text: string; html: string }> {
+  const [item] = await clipboard.read()
+  async function readType(type: string): Promise<string> {
+    const data = item?.types.includes(type) ? await item.getType(type) : null
+    return data instanceof Blob ? data.text() : ''
+  }
+  const [text, html] = await Promise.all([readType('text/plain'), readType('text/html')])
+  return { text, html }
+}
+
+// 图片项：渲染进程确认这次菜单仍有效之后来要求执行。只认最近一次菜单、同一个窗口、同一个会话编号。
+ipcMain.handle('editor-image-action', (event, action: unknown, session: unknown) => {
+  const win = getWinFromEvent(event)
+  const menu = lastEditorMenu
+  if (!win || event.senderFrame !== win.webContents.mainFrame || !menu || menu.win !== win || menu.session !== session || !menu.image) return
+  const { src, point } = menu.image
+  if (action === 'reveal' && src.startsWith('file:')) {
+    try { shell.showItemInFolder(fileURLToPath(src)) } catch (err) { console.error('reveal image failed:', err) }
+  } else if (action === 'copy' && point) {
+    // 按坐标从页面上取图：本地图和网络图都能复制，拿到的就是屏幕上那张
+    win.webContents.copyImageAt(point.x, point.y)
+  }
+})
+
+// 「插入 → 图片…」：选一张图，返回写进文档的地址：能相对当前文档就相对，否则绝对。
+ipcMain.handle('editor-pick-image', async (event) => {
+  const win = getWinFromEvent(event)
+  if (!win || event.senderFrame !== win.webContents.mainFrame) return null
+  const zh = getPreferredLanguage() === 'zh'
+  // 相对路径按打开对话框那一刻的文档算：对话框开着时可能换了标签
+  const docPath = getState(win).filePath
+  const result = await dialog.showOpenDialog(win, {
+    title: zh ? '插入图片' : 'Insert Image',
+    properties: ['openFile'],
+    filters: [{ name: zh ? '图片' : 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'] }]
+  })
+  if (result.canceled || result.filePaths.length === 0) return null
+  // 写进文档的地址在这里定好、编码一次（跨盘或未保存时是绝对地址，见 shared/image-url.ts）
+  return markdownImageUrl(result.filePaths[0], docPath, { sep, dirname, relative, isAbsolute })
+})
+
 ipcMain.handle('entry-context-menu', (event, targetPath: unknown, kind: unknown) => {
   const win = getWinFromEvent(event)
   if (!win || typeof targetPath !== 'string' || targetPath.length === 0) return
@@ -2067,7 +2192,14 @@ function buildMenu(): void {
             { label: preferredCheatsheetLanguage === 'zh' ? '删除线' : 'Strikethrough', accelerator: 'CmdOrCtrl+Shift+X', click: () => sendToFocused('editor:format', 'strikethrough') },
             { label: preferredCheatsheetLanguage === 'zh' ? '链接（网址取自剪贴板）' : 'Link (URL from clipboard)', accelerator: 'CmdOrCtrl+K', click: () => sendToFocused('editor:format', 'link') },
             { label: preferredCheatsheetLanguage === 'zh' ? '无序列表' : 'Bullet List', accelerator: 'CmdOrCtrl+Shift+8', click: () => sendToFocused('editor:format', 'bulletList') },
-            { label: preferredCheatsheetLanguage === 'zh' ? '有序列表' : 'Ordered List', accelerator: 'CmdOrCtrl+Shift+7', click: () => sendToFocused('editor:format', 'orderedList') }
+            { label: preferredCheatsheetLanguage === 'zh' ? '有序列表' : 'Ordered List', accelerator: 'CmdOrCtrl+Shift+7', click: () => sendToFocused('editor:format', 'orderedList') },
+            { type: 'separator' },
+            ...[1, 2, 3, 4, 5, 6].map((level) => ({
+              label: preferredCheatsheetLanguage === 'zh' ? `标题 ${level}` : `Heading ${level}`,
+              accelerator: `CmdOrCtrl+${level}`,
+              click: () => sendToFocused('editor:command', `convert:h${level}`)
+            })),
+            { label: preferredCheatsheetLanguage === 'zh' ? '正文' : 'Text', click: () => sendToFocused('editor:command', 'convert:paragraph') }
           ]
         }
       ]
