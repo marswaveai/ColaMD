@@ -24,9 +24,9 @@ function check(name, actual, expected = true) {
 const require = createRequire(import.meta.url)
 const { Compartment, EditorState, StateEffect, StateField, Text } = require('@codemirror/state')
 const { markdown } = require('@codemirror/lang-markdown')
-const { GFM } = require('@lezer/markdown')
+const { history, undo, redo } = require('@codemirror/commands')
 const { syntaxTree, ensureSyntaxTree } = require('@codemirror/language')
-const { BlockWrapper, EditorView } = require('@codemirror/view')
+const { BlockWrapper, EditorView, keymap } = require('@codemirror/view')
 const refresh = StateEffect.define()
 let mathScans = 0
 function loadSource(path, extra = '') {
@@ -34,30 +34,45 @@ function loadSource(path, extra = '') {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
   vm.runInThisContext(`(function(require,exports){${code}\n})`)((name) => {
-    if (name === './live-preview') return { decorationsRefreshEffect: refresh }
-    if (name === './math-scan') {
+    if (name === './math-scan' && path.endsWith('/paragraph-layout.ts')) {
       const math = loadSource('src/renderer/editor/math-scan.ts')
       return { ...math, scanMath: (...args) => { mathScans++; return math.scanMath(...args) } }
     }
-    if (name === './list-model') return loadSource('src/renderer/editor/list-model.ts')
+    if (name.startsWith('.')) return loadSource(join(path, '..', name + '.ts'))
     return require(name)
   }, exports)
   return exports
 }
 const { buildLayout, paragraphLayoutField, visibleSelection } = loadSource('src/renderer/editor/paragraph-layout.ts',
   '\nexport { buildLayout, paragraphLayoutField, visibleSelection }')
-const language = markdown({ extensions: [GFM] })
+const { markdownBase } = loadSource('src/renderer/editor/state.ts', '\nexport { markdownBase }')
+const language = markdown({ base: markdownBase, addKeymap: false })
+{
+  const { listInput } = loadSource('src/renderer/editor/list-input.ts')
+  const doc = '- 甲\n\n  乙'
+  const state = EditorState.create({ doc, selection: { anchor: doc.length },
+    extensions: [language, listInput, EditorState.readOnly.of(true)] })
+  const enter = state.facet(keymap).flat().find(binding => binding.key === 'Enter')
+  check('只读列表续段按 Enter 放行且不修改文档', enter.run({ state, dispatch: () => assert.fail('只读回车尝试修改文档') }), false)
+}
 function snapshot(layout) {
   const ranges = set => {
     const result = []
     for (let c = set.iter(); c.value; c.next()) {
       const { widget, ...spec } = c.value.spec
-      result.push([c.from, c.to, spec, widget ? [widget.constructor.name, widget.heading ?? null] : null])
+      result.push([c.from, c.to, spec, widget ? [widget.constructor.name, widget.heading ?? null, widget.quoted ?? null] : null])
     }
     return result.sort((a, b) => a[0] - b[0] || a[1] - b[1] || JSON.stringify(a).localeCompare(JSON.stringify(b)))
   }
+  const list = set => {
+    const result = []
+    for (let c = set.iter(); c.value; c.next()) result.push([c.from, c.to, c.value])
+    return result
+  }
   return JSON.parse(JSON.stringify({ decorations: ranges(layout.decorations), atomic: ranges(layout.atomic),
-    gaps: layout.gaps, blocks: layout.blocks, protected: layout.protected, cursorRanges: layout.cursorRanges }))
+    gaps: list(layout.gaps).map(([from, right, mark]) => ({ from, to: from + mark.hidden, right })),
+    blocks: list(layout.blocks).map(([from, to, mark]) => ({ from, to, contentFrom: from + mark.content, heading: mark.heading, prose: mark.prose })),
+    protected: layout.protected, cursorRanges: list(layout.atomic).map(([from, to]) => ({ from, to })) }))
 }
 function equivalent(state, label) {
   assert.deepEqual(snapshot(state.field(paragraphLayoutField)), snapshot(buildLayout(state)), label)
@@ -70,10 +85,18 @@ const fixtures = [
   '前文\n\n' + fence + 'md\n代码\n\n$$\n' + fence + '\n\n> 引用\n>\n> 下行\n\n- 列表\n\n- 另一项\n\n后文',
   '## 标题\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | `$x$` |\n\n<div>HTML</div>\n\n[x]: /url\n\n末段\n',
   '说明\n\n-\t\n\n1.\t\n\n-\n\n- 真列表\n\n-\tx\n  - 子项\n\n末段',
+  // 引用、列表内部的分隔：两段之间、三个空行起的空段、引用开头和末尾的空 `>`、嵌套与表格。
+  // 多段嵌套的长容器：改动落在容器中间时只重排容器里的几块，前后都有没碰到的块。
+  Array.from({ length: 4 }, (_, i) => `> 引${i}\n>\n> - 项${i}\n>\n>   续${i}\n>\n>   > 内${i}\n>   >\n>   > 内二\n>\n> 尾${i}`).join('\n\n')
+    + '\n\n' + Array.from({ length: 4 }, (_, i) => `- 项${i}\n\n  续${i}\n\n  > 引${i}\n  >\n  > 二\n\n  - 子${i}\n\n    子续`).join('\n\n'),
+  '> 甲\n>\n> 乙\n>\n>\n>\n> 丙\n>\n> \n\n后文',
+  '> \n>\n> 首段\n\n- 甲\n\n  乙\n\n- 丙\n\n  - 子\n\n  - 子二\n',
+  '> - 甲\n>\n>   乙\n>\n> > 内\n> >\n> > 内二\n>\n> 末\n',
+  '> | A | B |\n> |---|---|\n> | x | y |\n>\n> 后文\n\n- 项\n\n  | A |\n  |---|\n  | x |\n\n  后\n',
 ]
 let seed = 184
 const random = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n }
-const inserts = ['字', 'x', '\n', '\n\n', ' ', '## ', '$$', '\\[', '\\]', fence, '- ', '> ', '[x]: /url', '|', '\t', '😀']
+const inserts = ['字', 'x', '\n', '\n\n', ' ', '## ', '$$', '\\[', '\\]', fence, '- ', '> ', '[x]: /url', '|', '\t', '😀', '\n>', '\n> ', '>']
 for (const [index, fixture] of fixtures.entries()) {
   let state = EditorState.create({ doc: fixture, extensions: [language, paragraphLayoutField] })
   equivalent(state, '初始 ' + index)
@@ -90,13 +113,66 @@ for (const [index, fixture] of fixtures.entries()) {
   }
   check('增量与全量对拍：编辑序列 ' + index, true)
 }
+// 引用、列表的边界最容易漏算增量：在小文档的每个位置插入或删除一个字，增量结果都要和全量一致。
+for (const fixture of ['> 甲\n', '> 甲\n>\n> ', '> 甲\n>\n> 乙\n\n后', '- 甲\n\n  乙\n\n- 丙', '> > 内\n>\n> 外',
+  '- 甲\n\n  > \n\n- 乙', '- > 甲\n>\n>\n> 乙']) {
+  for (let pos = 0; pos <= fixture.length; pos++) {
+    for (const edit of ['>', '\n>', '\n> ', '\n', ' ', 'x', '']) {
+      if (!edit && pos === fixture.length) continue
+      const base = EditorState.create({ doc: fixture, extensions: [language, paragraphLayoutField] })
+      const next = base.update({ changes: edit ? { from: pos, insert: edit } : { from: pos, to: pos + 1 }, filter: false }).state
+      equivalent(next, `容器边界 ${JSON.stringify(fixture)} @${pos} ${JSON.stringify(edit)}`)
+    }
+  }
+}
+check('容器边界逐位编辑与全量对拍', true)
+{
+  let state = EditorState.create({ doc: '- > 甲\n>\n>\n> 乙', selection: { anchor: 2 },
+    extensions: [language, paragraphLayoutField, visibleSelection, history()] })
+  const view = { get state() { return state }, dispatch: tr => { state = tr.state } }
+  state = state.update({ changes: { from: 1, to: 2 }, selection: { anchor: 1 }, userEvent: 'delete.backward' }).state
+  equivalent(state, '列表变正文后重排跨过块边界的引用分隔')
+  check('跨块分隔中的鼠标落点与重开一致', state.update({ selection: { anchor: 7 }, userEvent: 'select.pointer' }).state.selection.main.head, 6)
+  assert.ok(undo(view))
+  equivalent(state, '撤销后跨块分隔与全量一致')
+  assert.ok(redo(view))
+  equivalent(state, '重做不会重复添加空段装饰')
+  check('撤销和重做跨块分隔与全量对拍', true)
+}
+{
+  // 容器内部的块和顶层段落走同一套增量排版：在长文、长列表、长引用里打字只重排改动附近。
+  // 排版字段前后各放一个计时字段，只量排版这一步；和同一份文档整份重排一次比。取三次里最小的。
+  let started = 0, spent = 0
+  const before = StateField.define({ create: () => 0, update: () => { started = performance.now(); return 0 } })
+  const after = StateField.define({ create: () => 0, update: () => { spent += performance.now() - started; return 0 } })
+  const measure = (name, doc) => {
+    let perKey = Infinity, rebuild = Infinity
+    for (let round = 0; round < 3; round++) {
+      let long = EditorState.create({ doc, extensions: [language, before, paragraphLayoutField, after] })
+      ensureSyntaxTree(long, long.doc.length, 10000)
+      long = long.update({}).state
+      const begin = performance.now()
+      buildLayout(long)
+      rebuild = Math.min(rebuild, performance.now() - begin)
+      for (let i = 0; i < 5; i++) long = long.update({ changes: { from: 4 + i, insert: '字' } }).state
+      spent = 0
+      for (let i = 0; i < 40; i++) long = long.update({ changes: { from: 10 + i, insert: '字' } }).state
+      perKey = Math.min(perKey, spent / 40)
+    }
+    console.log(`${name}：每键排版 ${perKey.toFixed(3)}ms，整份重排 ${rebuild.toFixed(2)}ms`)
+    check(`${name}每键排版不到整份重排的二十分之一`, perKey < rebuild / 20)
+  }
+  measure('六千段正文', Array.from({ length: 6000 }, (_, i) => `第 ${i} 段`).join('\n\n'))
+  measure('三千项松散列表', Array.from({ length: 3000 }, (_, i) => `- 第 ${i} 项\n\n  续段 ${i}`).join('\n\n'))
+  measure('六千段引用', Array.from({ length: 6000 }, (_, i) => `> 第 ${i} 段`).join('\n>\n'))
+}
 // 标记后不是空格的「列表」屏幕上是普通文字，按正文处理；只要有一行真画成列表，整块就是列表。
 for (const [doc, prose] of [
   ['-\t', true], ['1.\t', true], ['-', true], ['1.', true], ['-\t甲\n-\t乙', true],
   ['- 甲', false], ['1. 甲', false], ['- ', false], ['-\t甲\n- 乙', false], ['-\tx\n  - 子项', false],
 ]) {
   const state = EditorState.create({ doc: '说明\n\n' + doc, extensions: [language, paragraphLayoutField] })
-  const block = state.field(paragraphLayoutField).blocks.at(-1)
+  const block = snapshot(state.field(paragraphLayoutField)).blocks.at(-1)
   check(`${JSON.stringify(doc)} ${prose ? '按正文' : '按列表'}`, block.prose, prose)
 }
 
@@ -129,22 +205,39 @@ check('无文档变更的解析推进实际更换语法树', syntaxTree(partial)
 equivalent(partial, '后台解析推进')
 check('后台解析推进与全量对拍', true)
 const retainedLayout = partial.field(paragraphLayoutField)
-const retained = retainedLayout.parts[10].layout
 partial = partial.update({ effects: refresh.of(null) }).state
-check('刷新效果保留未变块的装饰集合', partial.field(paragraphLayoutField).parts[10].layout === retained)
 equivalent(partial, '刷新效果')
 check('同树刷新直接复用整份布局', partial.field(paragraphLayoutField) === retainedLayout)
 const wrapperCompartment = new Compartment()
-let wrappedTable = EditorState.create({ doc: '前文\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | 数 |',
+let wrappedTable = EditorState.create({ doc: '编辑这里\n\n前文\n\n| 甲 | 乙 |\n| --- | --- |\n| 值 | 数 |',
   extensions: [language, paragraphLayoutField, wrapperCompartment.of([])] })
-const tableSpace = state => snapshot(state.field(paragraphLayoutField)).decorations.find(item => item[3]?.[0] === 'BlockSpace')[2].block
+const tableSpace = state => {
+  const decorations = state.field(paragraphLayoutField).decorations
+  for (const cursor = decorations.iter(); cursor.value; cursor.next()) {
+    if (cursor.value.spec.widget?.constructor.name === 'BlockSpace') return cursor.value
+  }
+}
 const tableNode = syntaxTree(wrappedTable).topNode.lastChild
-const wrapper = BlockWrapper.set([BlockWrapper.create({ tagName: 'div' }).range(tableNode.from, tableNode.to)])
+const wrapperAt = (from, to) => BlockWrapper.set([BlockWrapper.create({ tagName: 'div' }).range(from, to)])
+const wrapper = wrapperAt(tableNode.from, tableNode.to)
 wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(EditorView.blockWrappers.of(wrapper)) }).state
-check('加入行包装后留白保持独立', tableSpace(wrappedTable))
+check('加入行包装后留白保持独立', tableSpace(wrappedTable).spec.block)
 equivalent(wrappedTable, '加入行包装')
+const originalSpace = tableSpace(wrappedTable)
+wrappedTable = wrappedTable.update({
+  changes: { from: 2, insert: '字' },
+  effects: wrapperCompartment.reconfigure(EditorView.blockWrappers.of(wrapperAt(tableNode.from + 1, tableNode.to + 1))),
+}).state
+check('正文编辑平移行包装时复用表格留白', tableSpace(wrappedTable) === originalSpace)
+equivalent(wrappedTable, '平移行包装')
+wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(
+  EditorView.blockWrappers.of(wrapperAt(0, wrappedTable.doc.line(2).from))) }).state
+check('行包装数量相同但换了范围，仍重新计算表格留白', !tableSpace(wrappedTable).spec.block)
+equivalent(wrappedTable, '行包装移动到别的块')
+wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure(
+  EditorView.blockWrappers.of(wrapperAt(tableNode.from + 1, tableNode.to + 1))) }).state
 wrappedTable = wrappedTable.update({ effects: wrapperCompartment.reconfigure([]) }).state
-check('撤去行包装后恢复共用行盒', !tableSpace(wrappedTable))
+check('撤去行包装后恢复共用行盒', !tableSpace(wrappedTable).spec.block)
 equivalent(wrappedTable, '撤去行包装')
 
 // 普通编辑的过滤器直接复用事务，不应把已经求值的状态再构建一次。
@@ -171,14 +264,14 @@ for (const fixture of fixtures) {
     const event = step % 2 ? 'input.type' : 'delete.backward'
     const spec = { changes: { from, to, insert }, selection: { anchor: head }, userEvent: event }
     const unfiltered = state.update({ ...spec, filter: false })
-    const full = buildLayout(unfiltered.state)
+    const full = snapshot(buildLayout(unfiltered.state))
     const gap = full.cursorRanges.find(item => head > item.from && head < item.to)
     const before = unfiltered.changes.mapPos(state.selection.main.head)
     const backward = unfiltered.docChanged ? head < before || head === before && event === 'delete.backward'
       : full.gaps.some(item => head > item.from && head <= item.to)
     const expected = gap ? [backward ? gap.from : gap.to, backward ? -1 : 1] : [head, 0]
     const actual = state.update(spec).state.selection.main
-    assert.deepEqual([actual.head, actual.assoc], expected, JSON.stringify({ fixture, spec, full: snapshot(full) }))
+    assert.deepEqual([actual.head, actual.assoc], expected, JSON.stringify({ fixture, spec, full }))
   }
 }
 check('编辑选区与全量过滤对拍：840 次', true)
@@ -351,6 +444,156 @@ try {
     check(theme + ' 标题上方层级', close(gapBefore('二级'), 1.875) && close(gapBefore('三级'), 1.25) && close(gapBefore('四级'), 1))
     check(theme + ' 标题下方', close(gapBefore('三级正文'), 0.625) && close(gapBefore('四级正文'), 0.5))
     check(theme + ' 原文未改', await text(), spacingDoc)
+  }
+  // 代码块的深色底从所在容器的正文列画起；一个制表符和两个空格对齐；
+  // 容器是引用时，代码行和块间留白上的竖线与同一引用的正文行重合。
+  const codeBoxCases = [
+    ['顶层', '参照\n\n```\n\tT\n  T\n```'],
+    ['列表一层', '- 参照\n\n  ```\n  \tT\n    T\n  ```'],
+    ['列表二层', '- 一\n  - 参照\n\n    ```\n    \tT\n      T\n    ```'],
+    ['列表三层', '1. 一\n   - 二\n     - 参照\n\n       ```\n       \tT\n         T\n       ```'],
+    ['两位序号', '9. 九\n10. 参照\n\n    ```\n    \tT\n      T\n    ```'],
+    ['以围栏开头的项', '- 参照\n- ```\n  \tT\n    T\n  ```'],
+    ['引用', '> 参照\n>\n> ```\n> \tT\n>   T\n> ```'],
+    ['引用里的列表', '> - 参照\n>\n>   ```\n>   \tT\n>     T\n>   ```'],
+    ['列表里的引用', '- 一\n\n  > 参照\n  >\n  > ```\n  > \tT\n  >   T\n  > ```'],
+    ['两层引用里的二层列表', '> > - 一\n> >   - 参照\n> >\n> >     ```\n> >     \tT\n> >       T\n> >     ```'],
+    ['二层列表里的两层引用', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > ```\n    > > \tT\n    > >   T\n    > > ```'],
+  ]
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, doc] of codeBoxCases) {
+      await reset(doc)
+      const m = await evaluate(`(() => {
+        const charLeft = (el, re) => {
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange()
+          for (let n; (n = walk.nextNode());) {
+            const i = n.textContent.search(re)
+            if (i >= 0) { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect().left }
+          }
+          return null
+        }
+        const lines = [...v.contentDOM.querySelectorAll(':scope > .cm-line')]
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const code = lines.filter(el => el.classList.contains('cm-md-codeblock') && el.textContent.includes('T'))
+        const box = getComputedStyle(code[0], '::after')
+        const bands = el => { const s = getComputedStyle(el, '::before'); return (s.backgroundPosition + ' ' + s.backgroundSize).match(/-?[\\d.]+(?=px)/g)?.map(Number) ?? [] }
+        const quoted = ref.classList.contains('cm-md-blockquote')
+        return {
+          refLeft: charLeft(ref, /参/),
+          boxLeft: code[0].getBoundingClientRect().left + parseFloat(getComputedStyle(code[0]).borderLeftWidth) + parseFloat(box.left),
+          textLeft: code.map(el => charLeft(el, /T/)),
+          inset: parseFloat(getComputedStyle(code[0]).paddingLeft) - parseFloat(box.left),
+          codeFont: parseFloat(getComputedStyle(code[0]).fontSize),
+          quoted,
+          refBands: quoted ? bands(ref) : [],
+          otherBands: quoted ? [...code, ...v.contentDOM.querySelectorAll('.cm-md-block-space.cm-md-blockquote')].map(bands) : [],
+          text: v.state.doc.toString(),
+        }
+      })()`)
+      const near = (a, b, tolerance = 1) => Math.abs(a - b) <= tolerance
+      check(`${theme} 代码底色与正文列对齐：${name}`, near(m.boxLeft, m.refLeft, 1.5) || `底色 ${m.boxLeft} 正文 ${m.refLeft}`)
+      check(`${theme} 代码文字在底色内留一格：${name}`, near(m.inset, m.codeFont, 0.5) || `内边距 ${m.inset} 字号 ${m.codeFont}`)
+      check(`${theme} 制表符与两个空格对齐：${name}`, near(m.textLeft[0], m.textLeft[1]) || JSON.stringify(m.textLeft))
+      if (m.quoted) {
+        check(`${theme} 代码行与留白的竖线和正文行重合：${name}`,
+          m.otherBands.every(b => b.length === m.refBands.length && b.every((x, i) => near(x, m.refBands[i], 0.5))) || JSON.stringify([m.refBands, m.otherBands]))
+      }
+      check(`${theme} 原文未改：${name}`, m.text, doc)
+    }
+  }
+
+  // 列表里的引用：竖线左边是列表缩进，不铺引用底色；竖线右边照常有底色，竖线从上到下不断。
+  // 外面再包一层引用时，整行本来就在外层引用里，左边该有底色。按屏幕像素取色。
+  const quoteFillCases = [
+    ['段落与空引用行', '- 一\n\n  > 参照\n  >\n  > 第二段', false],
+    ['代码块', '- 一\n\n  > 参照\n  >\n  > ```\n  > \tcode\n  > ```', false],
+    ['表格', '- 一\n\n  > 参照\n  >\n  > | a | b |\n  > |---|---|\n  > | 1 | 2 |', false],
+    ['二层列表里的两层引用', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > ```\n    > > c\n    > > ```', false],
+    ['二层列表里两层引用的表格', '- 一\n  - 二\n\n    > > 参照\n    > >\n    > > | a | b |\n    > > |---|---|\n    > > | 1 | 2 |', false],
+    ['引用里的列表里的引用', '> - 一\n>\n>   > 参照\n>   >\n>   > 第二段', true],
+  ]
+  const pixels = async () => {
+    const { data } = await send('Page.captureScreenshot', { format: 'png' })
+    await evaluate(`(async () => {
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode()
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0)
+      window.__px = (x, y) => [...g.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]
+    })()`)
+  }
+  const same = (a, b, tolerance = 3) => a.every((c, i) => Math.abs(c - b[i]) <= tolerance)
+  for (const theme of ['elegant', 'sepia', 'light', 'writer']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, body, outerQuote] of quoteFillCases) {
+      const doc = '外\n\n> 顶\n\n' + body
+      await reset(doc)
+      await sleep(100)
+      const rows = await evaluate(`(() => {
+        const lines = [...v.contentDOM.querySelectorAll(':scope > *')]
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const walk = document.createTreeWalker(ref, NodeFilter.SHOW_TEXT), range = document.createRange()
+        let textLeft = null
+        for (let n; (n = walk.nextNode());) { const i = n.textContent.indexOf('参'); if (i >= 0) { range.setStart(n, i); range.setEnd(n, i + 1); textLeft = range.getBoundingClientRect().left; break } }
+        const mid = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 }
+        const top = lines.find(el => el.textContent.includes('顶'))
+        const outer = lines.find(el => el.textContent === '外')
+        const start = lines.indexOf(ref)
+        return {
+          textLeft, refY: mid(ref),
+          page: [outer.getBoundingClientRect().right - 3, mid(outer)],
+          quote: [top.getBoundingClientRect().left + parseFloat(getComputedStyle(top).borderLeftWidth) + 6, mid(top)],
+          rows: lines.slice(start).filter(el => el.classList.contains('cm-md-blockquote') && el.getBoundingClientRect().height >= 4).flatMap(el => {
+            const r = el.getBoundingClientRect(), x = r.left + parseFloat(getComputedStyle(el).borderLeftWidth) + 3
+            const label = el.textContent.slice(0, 12) || '留白'
+            const ys = el.classList.contains('cm-md-table-widget') ? [...el.querySelectorAll('.cm-md-table-row')].map(mid) : [mid(el)]
+            return ys.map((y, i) => ({ label: ys.length > 1 ? label + ' 第' + (i + 1) + '行' : label, x, y }))
+          }),
+        }
+      })()`)
+      await pixels()
+      const at = (x, y) => evaluate(`__px(${x}, ${y})`)
+      const page = await at(...rows.page), quote = await at(...rows.quote)
+      // 从正文往左扫，第一处明显不同于底色的就是最内层竖线。
+      let barX = null, bar = null
+      for (let x = Math.round(rows.textLeft) - 1; x > rows.textLeft - 48; x--) {
+        const color = await at(x, rows.refY)
+        if (!same(color, quote, 20)) { barX = x - 1; bar = await at(barX, rows.refY); break }
+      }
+      check(`${theme} 找到引用竖线：${name}`, barX !== null)
+      check(`${theme} 引用行数：${name}`, rows.rows.length >= 2 || rows.rows.length)
+      for (const row of rows.rows) {
+        const left = await at(row.x, row.y), right = await at(rows.textLeft - 6, row.y), line = await at(barX, row.y)
+        check(`${theme} 竖线左边${outerQuote ? '是外层引用底色' : '不铺引用底色'}：${name} ${row.label}`, same(left, outerQuote ? quote : page) || JSON.stringify({ left, page, quote }))
+        check(`${theme} 竖线右边有引用底色：${name} ${row.label}`, same(right, quote) || JSON.stringify({ right, quote }))
+        check(`${theme} 竖线不断：${name} ${row.label}`, same(line, bar, 6) || JSON.stringify({ line, bar }))
+      }
+      check(`${theme} 原文未改：引用底色 ${name}`, await text(), doc)
+    }
+  }
+
+  // 表格外框带着所在列表和引用的缩进：任何层级下，表格都和同一位置的正文左对齐。
+  const tableIndentCases = [
+    ['一层列表', '- 一\n\n  参照\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |'],
+    ['二层列表', '- 一\n  - 二\n\n    参照\n\n    | a | b |\n    |---|---|\n    | 1 | 2 |'],
+    ['三层有序列表', '1. 一\n   - 二\n     10. 三\n\n         参照\n\n         | a | b |\n         |---|---|\n         | 1 | 2 |'],
+    ['二层列表里的引用', '- 一\n  - 二\n\n    > 参照\n    >\n    > | a | b |\n    > |---|---|\n    > | 1 | 2 |'],
+    ['引用里的二层列表', '> - 一\n>   - 二\n>\n>     参照\n>\n>     | a | b |\n>     |---|---|\n>     | 1 | 2 |'],
+  ]
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+    await evaluate(`document.body.className='theme-${theme}'`)
+    for (const [name, doc] of tableIndentCases) {
+      await reset(doc)
+      const m = await evaluate(`(() => {
+        const lines = [...v.contentDOM.querySelectorAll(':scope > *')]
+        const contentLeft = el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).borderLeftWidth) + parseFloat(getComputedStyle(el).paddingLeft)
+        const ref = lines.find(el => el.textContent.includes('参照'))
+        const table = v.contentDOM.querySelector('.cm-md-table-widget:has(.cm-md-table-row)')
+        return { ref: contentLeft(ref), table: contentLeft(table), cell: table.querySelector('.cm-md-table-row').getBoundingClientRect().left }
+      })()`)
+      check(`${theme} 表格和同层正文左对齐：${name}`, Math.abs(m.ref - m.table) <= 1 || JSON.stringify(m))
+      check(`${theme} 原文未改：表格缩进 ${name}`, await text(), doc)
+    }
   }
   await evaluate("document.body.className='theme-elegant'")
   for (let blanks = 0; blanks <= 3; blanks++) {
@@ -557,6 +800,120 @@ try {
     check('复杂块边界不改原文 ' + block.slice(0, 12), await text(), doc)
     check('复杂块边界有排版间距 ' + block.slice(0, 12), await evaluate("!!v.contentDOM.querySelector('.cm-md-block-space')"))
   }
+  // 引用、列表内部的块之间和顶层一样只靠排版分隔：分隔行不占一行，下一段有段距；紧凑列表不加。
+  const rowsOf = async doc => { await reset(doc, doc.length); await at(0); await sleep(60); return metrics() }
+  for (const [name, doc, a, b] of [
+    ['引用两段', '> 甲\n>\n> 乙', '甲', '乙'],
+    ['列表项两段', '- 甲\n\n  乙', '甲', '乙'],
+    ['松散列表', '- 甲\n\n- 乙', '甲', '乙'],
+    ['引用里的松散列表', '> - 甲\n>\n> - 乙', '甲', '乙'],
+    ['引用里表格后接段落', '> | A |\n> | --- |\n> | x |\n>\n> 乙', 'x', '乙'],
+  ]) {
+    const rows = await rowsOf(doc)
+    // 表格画成块部件，不在 .cm-line 里，按表格本身的下沿量。
+    const upper = rows.find(row => row.text.includes(a))
+      ?? await evaluate("(()=>{const r=v.contentDOM.querySelector('.cm-md-table-widget:has(.cm-md-table-row)').getBoundingClientRect();return {bottom:r.bottom}})()")
+    const lower = rows.find(row => row.text.includes(b))
+    check(name + '：分隔行不占一行', rows.filter(row => row.blank).length, 0)
+    const space = lower.top - upper.bottom
+    check(`${name}：下一段带段距（${space.toFixed(1)}px）`, space > 4 && space < 20)
+  }
+  {
+    const rows = await rowsOf('- 甲\n- 乙')
+    check('紧凑列表不加段距', Math.abs(rows[1].top - rows[0].bottom) < 1)
+  }
+  check('引用多段导出仍是两段', (await (async () => { await reset('> 甲\n>\n> 乙'); return evaluate('window.__colamdExportDocumentHTML()') })()).includes('<blockquote><p>甲</p><p>乙</p></blockquote>'))
+  // 引用、列表项续段里回车新起一段；空段上回车退出引用。
+  const typeIn = textValue => send('Input.insertText', { text: textValue })
+  for (const [name, doc, caret, keys, expected] of [
+    ['引用中段回车新起一段', '> 甲\n>\n> 乙', 3, 1, '> 甲\n>\n> 新\n>\n> 乙'],
+    ['引用末段回车新起一段', '> 甲', 3, 1, '> 甲\n>\n> 新'],
+    ['引用段中回车拆成两段', '> 甲乙', 3, 1, '> 甲\n>\n> 新乙'],
+    ['引用空段回车退出引用', '> 甲', 3, 2, '> 甲\n\n新'],
+    ['引用中间空段回车拆开引用', '> 甲\n>\n> 乙', 3, 2, '> 甲\n\n新\n\n> 乙'],
+    ['紧接下一项的续段一次回车新起空段', '- 甲\n\n  续段\n- 乙', 9, 1, '- 甲\n\n  续段\n\n  新\n- 乙'],
+    ['紧接下一项的续行一次回车新起空段', '- 甲\n  续行\n- 乙', 8, 1, '- 甲\n  续行\n\n  新\n- 乙'],
+    ['列表项续段回车新起一段', '- 甲\n\n  乙', 8, 1, '- 甲\n\n  乙\n\n  新'],
+  ]) {
+    await reset(doc, caret)
+    for (let i = 0; i < keys; i++) await key('Enter')
+    // 段中回车是把后半段带到新段，光标所在行有字，不会有空段。
+    const rows = await metrics(), split = doc.slice(caret).trim() !== '' && !doc.slice(caret).startsWith('\n')
+    check(name + (split ? '：拆开后没有空行' : '：回车后空段看得见且只有一行'), rows.filter(row => row.blank).length, split ? 0 : 1)
+    await typeIn('新')
+    check(name, await text(), expected)
+  }
+  {
+    const clickAt = async pos => {
+      const point = await evaluate(`(() => {
+        const rect = v.coordsAtPos(${pos}, 1)
+        return { x: v.contentDOM.getBoundingClientRect().left + 2, y: (rect.top + rect.bottom) / 2 }
+      })()`)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      }
+    }
+    await reset('1. 测试\n2. \n\n8. 下一项')
+    await clickAt(9)
+    check('点击空列表项的序号一行可以放光标', await head(), 9)
+    await key('Enter')
+    check('空项回车退出后光标在可输入空段', await head(), 7)
+    await key('ArrowUp')
+    await key('ArrowDown')
+    check('上下键能往返退出列表留下的空段', await head(), 7)
+    await key('ArrowDown')
+    await clickAt(7)
+    check('从下一列表点击空段左缘回到空段', await head(), 7)
+    await key('Enter')
+    check('退出列表留下的空段按一次回车再新起一段', (await metrics()).filter(row => row.blank).length, 2)
+
+    await reset('- 甲\n\n  续段\n- 乙', 9)
+    await key('Enter')
+    await key('ArrowUp')
+    await key('ArrowDown')
+    check('列表里新起的空续段可用方向键回到', await head(), 13)
+    await key('ArrowDown')
+    await clickAt(13)
+    check('列表里带缩进的空续段左侧可点中', await head(), 13)
+  }
+  // 回车新起的空段按打字后的正文段来排：打字前后段距一样，不跳；退格撤掉空段回到原文，不把引用拆开。
+  for (const [name, doc, caret] of [['正文', '甲\n\n乙', 1], ['引用', '> 甲\n>\n> 乙', 3], ['列表项续段', '- 丙\n\n  甲\n\n  乙', 8]]) {
+    const space = rows => { const i = rows.findIndex(row => row.text.includes('甲')); return rows[i + 1].top - rows[i].bottom }
+    await reset(doc, caret)
+    await key('Enter')
+    const before = space(await metrics())
+    await typeIn('新')
+    const after = space(await metrics())
+    check(`${name}空段打字前后段距一致（${before.toFixed(1)} / ${after.toFixed(1)}px）`, Math.abs(before - after) < 1)
+    await reset(doc, caret)
+    await key('Enter')
+    await key('Backspace')
+    check(`${name}回车后退格回到原文`, await text(), doc)
+    check(`${name}回车后退格光标回到原处`, await evaluate('v.state.selection.main.head'), caret)
+    await key('Backspace')
+    check(`${name}回车后连按退格不拆开容器`, !/(^|\n)>>/.test(await text()) && (await text()).endsWith(doc.slice(caret)))
+  }
+  {
+    await reset('> 甲\n>\n> 乙', 3)
+    await key('Enter')
+    await key('Enter')
+    check('引用段尾连按两次回车从中间断开引用', await text(), '> 甲\n\n\n\n> 乙')
+    await key('Backspace')
+    check('断开后退格撤掉空段', await text(), '> 甲\n\n> 乙')
+  }
+  // 越过引用、列表里的分隔，光标落在被藏起来的标记后面；段首退格合并两段，不把字踢出引用。
+  for (const [name, doc, caret, keyName, expected] of [
+    ['引用里右键越过分隔', '> 甲\n>\n> 乙', 3, 'ArrowRight', '> 甲\n>\n> 新乙'],
+    ['引用里下键越过分隔', '> 甲\n>\n> 乙', 3, 'ArrowDown', '> 甲\n>\n> 乙新'],
+    ['列表项里右键越过分隔', '- 甲\n\n  乙', 3, 'ArrowRight', '- 甲\n\n  新乙'],
+    ['引用里表格后右键越过分隔', '> | A |\n> | --- |\n> | x |\n>\n> 乙', 23, 'ArrowRight', '> | A |\n> | --- |\n> | x |\n>\n> 新乙'],
+    ['引用里段首退格合并两段', '> 甲\n>\n> 乙', 8, 'Backspace', '> 甲新乙'],
+  ]) {
+    await reset(doc, caret)
+    await key(keyName)
+    await typeIn('新')
+    check(name, await text(), expected)
+  }
   await reset(spacingDoc)
   await evaluate("v.contentDOM.style.setProperty('--editor-font-size','24px')")
   await sleep(60)
@@ -577,6 +934,27 @@ try {
   for (let i = 0; i < 60 && await text() !== externallyWritten; i++) await sleep(100)
   check('外部文件更新刷新排版且保真', await text(), externallyWritten)
   check('外部更新后无额外空行', (await metrics()).filter(row => row.blank).length <= 1)
+
+  // 远处的编辑不能让上方没变的列表行失去已量好的高度：列表圆点每次重建都被当成新部件时，
+  // CodeMirror 会把这一行（连同并进来的空行和块间留白）改回估算高度，视口上方整体移位。
+  {
+    const filler = Array.from({ length: 300 }, (_, i) => `填充段落 ${i}，这里是一些文字。`).join('\n\n')
+    const doc = '开头段落\n\n- 列表里的代码\n\n  ```text\n  x\n  ```\n\n> - 引用里的列表\n>\n>   第二段\n\n' + filler + '\n'
+    await reset(doc)
+    await sleep(300)
+    const probe = `(() => { const at = n => v.lineBlockAt(v.state.doc.line(n).from).height; return [at(3), at(9)] })()`
+    // 不滚动，圆点所在行一直在视口里：远处插一个字后仍应是同一个 DOM 节点。
+    const bullet = await evaluate(`(window.__bullet = v.contentDOM.querySelector('.cm-md-li-bullet'), !!__bullet)`)
+    await evaluate(`v.dispatch({ changes: { from: v.state.doc.length, insert: '尾' }, userEvent: 'input.type' }); void 0`)
+    await sleep(300)
+    check('远处编辑不重建列表圆点', bullet && await evaluate('__bullet.isConnected && v.contentDOM.querySelector(".cm-md-li-bullet") === __bullet'))
+    const before = await evaluate(probe)
+    await evaluate('v.scrollDOM.scrollTop = v.scrollDOM.scrollHeight; void 0')
+    await sleep(300)
+    await evaluate(`v.dispatch({ changes: { from: v.state.doc.length, insert: '尾' }, userEvent: 'input.type' }); void 0`)
+    await sleep(300)
+    check('远处编辑后上方列表行保留量好的高度', JSON.stringify(await evaluate(probe)), JSON.stringify(before))
+  }
   const screenshotDir = process.argv[process.argv.indexOf('--screenshots') + 1]
   if (process.argv.includes('--screenshots') && screenshotDir) {
     mkdirSync(resolve(screenshotDir), { recursive: true })

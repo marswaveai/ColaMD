@@ -1,9 +1,8 @@
 import { parser } from '@lezer/markdown'
-// 解析依赖必须直接声明，不能依赖别的编辑器包将它们提升到 node_modules 根目录。
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
-import { tableMarkdown } from '../shared/markdown-tables'
+import { tableMarkdown } from './markdown-tables'
 
 export interface MarkdownNode {
   type: string
@@ -13,12 +12,47 @@ export interface MarkdownNode {
   start?: number
   url?: string
   alt?: string
+  lang?: string
+  meta?: string
   children?: MarkdownNode[]
   position?: { start: { offset?: number }; end: { offset?: number } }
 }
 
+export function mermaidCode(node: MarkdownNode): string | undefined {
+  if (node.type === 'code' && node.lang === 'mermaid' && !node.meta && node.value?.trim()) return node.value
+}
+
 const tableParser = parser.configure(tableMarkdown)
 const wordParser = unified().use(remarkParse).use(remarkGfm)
+
+/** 编辑器允许空子项和非 1 起始的子列表紧接父项正文，remark 需要一个分隔行。 */
+function withListParagraphBreaks(source: string, tree: ReturnType<typeof tableParser.parse>): string {
+  const pieces: string[] = []
+  let copied = 0
+  tree.iterate({ enter(node) {
+    if (node.name !== 'OrderedList' && node.name !== 'BulletList') return
+    if (node.node.parent?.name !== 'ListItem') return
+    const item = node.node.firstChild
+    const mark = item?.getChild('ListMark')
+    if (!mark) return
+    let before = node.node.prevSibling
+    while (before?.name === 'QuoteMark') before = before.prevSibling
+    if (before?.name !== 'Paragraph') return
+
+    const lineStart = source.lastIndexOf('\n', mark.from - 1) + 1
+    if (before.to >= lineStart || !/^[ \t]*\n$/.test(source.slice(before.to, lineStart))) return
+    const prefix = source.slice(lineStart, mark.from)
+    if (!/^[ \t>]*$/.test(prefix)) return
+    const lineEnd = source.indexOf('\n', mark.to)
+    const body = source.slice(mark.to, lineEnd === -1 ? source.length : lineEnd)
+    const startsAtOne = node.name === 'BulletList' || Number(source.slice(mark.from, mark.to - 1)) === 1
+    if (body.trim() && startsAtOne) return
+
+    pieces.push(source.slice(copied, lineStart), prefix.trimEnd(), '\n')
+    copied = lineStart
+  } })
+  return pieces.length ? pieces.join('') + source.slice(copied) : source
+}
 
 function offsetNode(node: MarkdownNode, offset: number): void {
   if (node.position) node.position = {
@@ -70,28 +104,17 @@ function cellInlines(content: string, context: string, cells: { from: number; to
  * 每格随后解析原始行内内容，代码、链接地址和 HTML 属性不会经历第二次分格。
  */
 export function parseMarkdownForWord(content: string): MarkdownNode {
+  const source = content.replace(/\r\n?/g, '\n')
+  const tree = tableParser.parse(source)
+  content = withListParagraphBreaks(source, tree)
   if (!content.includes('|')) return wordParser.parse(content) as MarkdownNode
   const cells: { from: number; to: number }[] = []
   const pieces: string[] = []
   let copied = 0
-  // 与编辑器一样按 LF 解析；记录 CRLF 少掉的位置，将格边界映回原文。
-  const crlf: number[] = []
-  const lines = content.replace(/\r\n?/g, (newline, at: number) => {
-    if (newline.length === 2) crlf.push(at - crlf.length)
-    return '\n'
-  })
-  const sourceOffset = (pos: number) => {
-    let left = 0, right = crlf.length
-    while (left < right) {
-      const mid = (left + right) >>> 1
-      if (crlf[mid] < pos) left = mid + 1
-      else right = mid
-    }
-    return pos + left
-  }
-  tableParser.parse(lines).iterate({ enter(node) {
+  const tableTree = content === source ? tree : tableParser.parse(content)
+  tableTree.iterate({ enter(node) {
     if (node.name !== 'TableCell') return
-    const from = sourceOffset(node.from), to = sourceOffset(node.to)
+    const { from, to } = node
     cells.push({ from, to })
     pieces.push(content.slice(copied, from), content.slice(from, to).replace(/[^\r\n]/g, 'x'))
     copied = to

@@ -13,6 +13,7 @@ import { type EditorState, type SelectionRange } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { createEditorCore, getEditorHandle, type EditorHandle } from './core'
 import { finishTableComposition } from './table-editing'
+import { COPY_MARKER } from './paste-input'
 import { footnoteDefinitions } from './footnotes'
 import { selectionHTMLFrom } from './clean-html'
 import { renderWholeDocument, restoreViewport } from '../print-layout'
@@ -228,9 +229,9 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     toggleTaskAt(view, source)
   })
 
-  // ⌘/Ctrl+Enter 切换光标所在的任务列表项
+  // ⌘/Ctrl+Enter 切换光标所在的任务列表项。编辑器已经用这个按键做了别的事（跳出代码块、表格插行）就不再切换。
   root.addEventListener('keydown', (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
     e.preventDefault()
     toggleTaskAt(view, view.state.selection.main.from)
   })
@@ -371,8 +372,9 @@ function selectionHTML(view: EditorView, ranges: readonly SelectionRange[]): str
   }
   // 分隔换行可能被装饰隐藏：源码选区已跨出标题，DOM 区间却仍在标题行里。
   // 只恢复缺失的标题外壳，文字仍取选中片段；其它行不因此变成块级复制。
-  if (!inside.heading && node instanceof HTMLElement &&
-      Array.from(node.classList).some(name => /^cm-md-atxheading[1-6]$/.test(name)) && content.textContent?.trim()) {
+  if (node instanceof HTMLElement && content.textContent?.trim() &&
+      ((!inside.heading && Array.from(node.classList).some(name => /^cm-md-atxheading[1-6]$/.test(name))) ||
+       (node.dataset.quotePath && JSON.parse(node.dataset.quotePath).length > inside.quoteDepth))) {
     const shell = node.cloneNode(false)
     shell.appendChild(content)
     content = shell
@@ -382,7 +384,11 @@ function selectionHTML(view: EditorView, ranges: readonly SelectionRange[]): str
   // 整段选区都在里面的引用、列表项、标题不带出来，和原文口味一致（见 copy-markdown.ts）。
   // 在补完外壳之后统一处理，避免刚补的外壳又带回不该保留的外层类型。
   for (const line of wrapped.querySelectorAll<HTMLElement>('.cm-line')) {
-    if (inside.quote) line.classList.remove('cm-md-blockquote')
+    if (inside.quoteDepth) line.dataset.quoteSkip = String(inside.quoteDepth)
+    if (inside.listDepths.length && line.dataset.listPath) {
+      const path = JSON.parse(line.dataset.listPath) as unknown[]
+      line.dataset.listPath = JSON.stringify(path.filter((_item, depth) => !inside.listDepths.includes(depth)))
+    }
     for (const depth of inside.listDepths) {
       if (line.classList.contains(`cm-md-li-${depth}`)) line.classList.remove('cm-md-li', `cm-md-li-${depth}`, 'cm-md-li-start', 'cm-md-li-ordered')
     }
@@ -409,7 +415,7 @@ async function writeRichCopy(
     await navigator.clipboard.write([
       new ClipboardItem({
         'text/plain': new Blob([text], { type: 'text/plain' }),
-        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/html': new Blob([COPY_MARKER + html], { type: 'text/html' }),
       }),
     ])
   } catch (error) {
@@ -444,7 +450,7 @@ function setupRichCopy(root: HTMLElement): void {
     event.clipboardData?.setData('text/plain', text)
     if (selectionRendered(view)) {
       const html = selectionHTML(view, ranges)
-      if (html) event.clipboardData?.setData('text/html', html)
+      if (html) event.clipboardData?.setData('text/html', COPY_MARKER + html)
       event.preventDefault()
       return
     }

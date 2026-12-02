@@ -1,11 +1,12 @@
 import { createEditor, finishEditorComposition, focusEditor, getMarkdown, getEditorView, getEditorScroller, onEditorJumpPhase, setMarkdown, setEditorEditable, getEditorState, restoreEditorState, applyMarkdownStyle, runFormatCommand, jumpToLine, jumpToHeading, setCleanExport, setDocumentFileUrl, remeasureEditor, type FormatCommandId } from './editor/editor'
 import { markdownForWord } from './editor/mermaid-export'
-import { withDiagramZoomPaused } from './editor/mermaid-bridge'
+import { exportImageHTML, prepareDiagramExport } from './editor/mermaid-bridge'
 import { jumpToSourceLine, sourceLineTops, sourcePositionTop } from './editor/source-line'
+import { bindSourceTab } from './editor/source-input'
 import { EditorView } from '@codemirror/view'
 import { documentHTMLFrom } from './editor/clean-html'
 import { isPresenting, startSlideshow, stopSlideshow } from './slideshow'
-import { enterPrintLayout, exitPrintLayout } from './slides-export'
+import { enterSlidesLayout, exitSlidesLayout, measureSlidesLayout, type SlidesSheet } from './slides-export'
 import { enterPaperLayout, exitPaperLayout } from './print-layout'
 import { SearchPanel } from './editor/search-panel'
 import { applyTheme, loadSavedTheme, onThemeChange } from './themes/theme-manager'
@@ -553,9 +554,11 @@ function ensureTab(): DocumentTab {
 }
 
 async function openNewTab(): Promise<void> {
+  invalidateExport()
   const previous = activeTab()
   captureActiveTab(true)
   if (!await saveTabForLeaving(previous)) return
+  invalidateExport()
   const tab: DocumentTab = {
     id: `tab-${nextTabId++}`,
     filePath: null,
@@ -607,9 +610,11 @@ async function activateTab(id: string): Promise<void> {
   if (isPresenting()) stopSlideshow()
   const target = tabs.find((tab) => tab.id === id)
   if (!target) return
+  invalidateExport()
   const previous = activeTab()
   captureActiveTab(true)
   if (!await saveTabForLeaving(previous)) return
+  invalidateExport()
   switchingTab = true
   try {
     // Point the window at the incoming document first: this re-points the file
@@ -668,6 +673,7 @@ async function activateTab(id: string): Promise<void> {
       view.dispatch({ effects: target.scrollSnapshot })
     } else editorScroller().scrollTop = target.scrollTop
     renderTabBar()
+    if (sourceModeActive) sourceEl().focus({ preventScroll: true })
     if (changedOnDisk && target.dirty) raiseExternalConflict()
   } finally {
     switchingTab = false
@@ -679,6 +685,7 @@ async function closeTab(id: string): Promise<void> {
   if (index < 0) return
   const tab = tabs[index]
   if (tab.id === activeTabId) {
+    invalidateExport()
     captureActiveTab(true)
     if (!await saveTabForLeaving(tab)) return
     if (tab.dirty && !tab.filePath && !confirmDiscardUntitled()) return
@@ -693,6 +700,7 @@ async function closeTab(id: string): Promise<void> {
       return
     }
   }
+  if (tab.id === activeTabId) invalidateExport()
   tabs.splice(index, 1)
   if (tabs.length === 0) {
     // The last tab closed: the window falls back to a single blank document and
@@ -936,7 +944,10 @@ async function saveCurrent(saveAs = false): Promise<boolean> {
     : window.electronAPI.saveFile(content, expectedPath ?? '', true))
   if (!path || currentFilePath !== expectedPath) return false
 
-  if (path !== expectedPath) void refreshDocumentFileUrl()
+  if (path !== expectedPath) {
+    invalidateExport()
+    void refreshDocumentFileUrl()
+  }
   currentFilePath = path
   updateFileTitle()
   refreshSiblings()
@@ -1047,6 +1058,7 @@ function caretViewportOffset(fraction: number, height: number, lineHeight: numbe
 }
 
 function toggleSourceMode(): void {
+  invalidateExport()
   finishEditorComposition()
   if (sourceModeActive) {
     const ta = sourceEl()
@@ -1684,6 +1696,7 @@ function enterSourceMode(content: string, ratio = 0): void {
 }
 
 function exitSourceMode(): void {
+  invalidateExport()
   sourceModeActive = false
   editorEl().classList.remove('hidden')
   sourceEl().classList.remove('visible')
@@ -1703,6 +1716,7 @@ function takeFrontmatter(fileText: string): string {
 }
 
 function setContent(content: string, flushHistory = false): void {
+  invalidateExport()
   const body = takeFrontmatter(content)
   if (body.length >= LARGE_DOCUMENT_SOURCE_THRESHOLD) {
     // 装饰层是**整篇**重算的（live-preview 的 StateField），半兆以上的文档每次敲键都要
@@ -1729,53 +1743,120 @@ function getFileContent(): string {
   return activeFrontmatter + (activeLineEnding === '\r\n' ? body.replace(/\r?\n/g, '\r\n') : body)
 }
 
-/**
- * 导出前把编辑器的痕迹收起来，导出后放回去。
- *
- * 「痕迹」有两样：光标所在那一行会显形源码（光标停在标题上，导出的就是 `# 标题`），
- * 以及光标与选区本身。两样都不是文档的内容。
- */
-async function withCleanExport<T>(run: () => Promise<T>): Promise<T> {
-  setCleanExport(true)
-  document.body.classList.add('exporting')
+interface DocumentExport {
+  id: number
+  sourcePath: string | null
+  content: string
+  isCurrent: () => boolean
+  canceled: boolean
+  restoreLayout?: () => void
+}
+
+let activeExport: DocumentExport | undefined
+let nextExportId = 1
+
+function beginExport(): DocumentExport | null {
+  if (activeExport || switchingTab || !editorReady || isPresenting()) return null
+  finishEditorComposition()
+  const tabId = activeTabId
+  const sourcePath = currentFilePath
+  const revision = documentRevision
+  const sourceMode = sourceModeActive
+  const doc = getEditorView()?.state.doc
+  const content = getContent()
+  const job: DocumentExport = {
+    id: nextExportId++,
+    sourcePath,
+    content,
+    canceled: false,
+    isCurrent: () => !job.canceled && activeTabId === tabId && sourcePath === currentFilePath
+      && revision === documentRevision && sourceMode === sourceModeActive
+      && (sourceMode ? sourceEl().value === content : getEditorView()?.state.doc === doc),
+  }
+  activeExport = job
+  return job
+}
+
+function restoreExportLayout(job: DocumentExport): void {
+  const restore = job.restoreLayout
+  job.restoreLayout = undefined
+  restore?.()
+}
+
+function invalidateExport(): void {
+  if (!activeExport) return
+  activeExport.canceled = true
+  restoreExportLayout(activeExport)
+}
+
+function endExport(job: DocumentExport): void {
   try {
-    return await run()
+    restoreExportLayout(job)
   } finally {
-    setCleanExport(false)
-    document.body.classList.remove('exporting')
+    if (activeExport === job) activeExport = undefined
   }
 }
 
-/**
- * 导出前把窗口摆成「纸」，导完收回去。
- *
- * 两件事：
- * ① 藏起编辑器的痕迹：当前行不再显形源码（状态层开关），光标、选区、属性区由
- *    `body.exporting` 交给 CSS。导出的是一篇文档，不是编辑器此刻的样子。
- * ② 摊平成块流，等 CodeMirror 把整篇渲染出来。不做这一步，快照里只有当前视口那一屏。
- */
-async function withExportLayout<T>(run: () => Promise<T>): Promise<T> {
-  setCleanExport(true)
-  document.body.classList.add('exporting')
+function prepareRenderedExport(job: DocumentExport): (() => void) | undefined {
+  if (!sourceModeActive) return
+  const textarea = sourceEl()
+  const editor = editorEl()
+  const view = getEditorView()
+  const previousState = view?.state
+  const focused = document.activeElement === textarea
+  const scrollTop = textarea.scrollTop
+  const scrollLeft = textarea.scrollLeft
+  const { selectionStart, selectionEnd, selectionDirection } = textarea
+
+  // Show the temporary render without changing the logical source mode.
+  // Save and tab capture still read the original textarea while printing.
+  textarea.classList.remove('visible')
+  editor.classList.remove('hidden')
+  editor.inert = true
+  const restore = () => {
+    if (previousState && view?.state !== previousState) view?.setState(previousState)
+    editor.inert = false
+    editor.classList.add('hidden')
+    textarea.classList.add('visible')
+    textarea.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
+    textarea.scrollTop = scrollTop
+    textarea.scrollLeft = scrollLeft
+    if (focused) textarea.focus({ preventScroll: true })
+  }
   try {
-    await enterPaperLayout()
-    return await run()
-  } finally {
+    setMarkdownProgrammatically(job.content, true)
+    return restore
+  } catch (error) {
+    restore()
+    throw error
+  }
+}
+
+async function prepareExportLayout(job: DocumentExport, slides: boolean): Promise<SlidesSheet | boolean> {
+  if (!job.isCurrent() || job.restoreLayout) return false
+  const restoreSource = prepareRenderedExport(job)
+  const restoreDiagrams = prepareDiagramExport()
+  job.restoreLayout = () => {
+    exitSlidesLayout()
     exitPaperLayout()
     setCleanExport(false)
     document.body.classList.remove('exporting')
+    restoreDiagrams()
+    restoreSource?.()
   }
+  setCleanExport(true)
+  document.body.classList.add('exporting')
+  const rendered = enterPaperLayout(job.isCurrent)
+  if (slides) enterSlidesLayout(getComputedStyle(document.body).backgroundColor)
+  if (!await rendered) {
+    if (!job.isCurrent()) return false
+    throw new Error(isChinese() ? '文档排版未完成，请重试。' : 'The document did not finish rendering. Try again.')
+  }
+  if (!job.isCurrent()) return false
+  return slides ? measureSlidesLayout() : true
 }
 
-function getExportSnapshot(content: string): {
-  content: string
-  html: string
-  document: string
-  styles: string
-  bodyClass: string
-  background: string
-  tableLayout: string
-} {
+function getExportStyles(): { styles: string; bodyClass: string } {
   let styles = ''
   for (const sheet of Array.from(document.styleSheets)) {
     try {
@@ -1784,108 +1865,95 @@ function getExportSnapshot(content: string): {
       // Ignore stylesheets that the browser marks as inaccessible.
     }
   }
-  const editorRoot = document.querySelector<HTMLElement>('#editor .cm-content')
-  // 导出交出去的是屏幕上这份 DOM：放大状态会跟着出去（纸上只剩图的一角），那排缩放按钮
-  // 也会被一起画上去。序列化的这会儿还原视口、藏掉控件，完事立刻恢复（见 withDiagramZoomPaused）。
-  return withDiagramZoomPaused(() => ({
-    content,
-    // 图片与 PDF 导出要的是「和屏幕上一模一样」，所以仍旧交编辑器那份 DOM；
-    // HTML 导出交的是**一篇文档**：语义标签，没有编辑器自己的类名和行结构。
-    html: editorRoot?.innerHTML ?? '',
-    tableLayout: editorRoot?.dataset.tableLayout ?? '',
-    document: editorRoot ? documentHTMLFrom(editorRoot) : '',
-    styles,
+  return {
+    // CSSOM can serialize a literal HTML end tag inside a quoted CSS value.
+    // Escape its slash before the stylesheet is embedded in either export.
+    styles: styles.replace(/<\/style/gi, (tag) => '<\\/' + tag.slice(2)),
     bodyClass: Array.from(document.body.classList)
       .filter((name) => name !== 'show-file-panel' && name !== 'paper')
       .join(' '),
-    background: getComputedStyle(document.body).backgroundColor,
-  }))
-}
-
-async function exportCurrentHTML(): Promise<void> {
-  const wasSourceMode = sourceModeActive
-  const sourceScrollRatio = wasSourceMode ? scrollRatio(sourceEl()) : 0
-  const content = getContent()
-
-  // Render the latest source text before taking the DOM snapshot, then restore
-  // source mode so exporting does not change the user's editing context.
-  if (wasSourceMode) {
-    exitSourceMode()
-    setMarkdownProgrammatically(content)
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => resolve())
-      })
-    })
-  }
-
-  await withExportLayout(() => window.electronAPI.exportHTML(getExportSnapshot(content)))
-
-  if (wasSourceMode) {
-    enterSourceMode(content, sourceScrollRatio)
   }
 }
 
-async function exportCurrentImage(preset: 'desktop' | 'mobile'): Promise<void> {
-  const wasSourceMode = sourceModeActive
-  const sourceScrollRatio = wasSourceMode ? scrollRatio(sourceEl()) : 0
-  const content = getContent()
-
-  if (wasSourceMode) {
-    exitSourceMode()
-    setMarkdownProgrammatically(content)
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    })
-  }
-
-  await withExportLayout(() => window.electronAPI.exportImage(getExportSnapshot(content), preset))
-
-  if (wasSourceMode) enterSourceMode(content, sourceScrollRatio)
-}
-
-// 导出幻灯片 PDF: the file and the dialog belong to the main process, so it
-// asks the window to become paper through this hook. The deck's rule holds here
-// too — pages come from the RENDERED document — so source mode is rendered
-// first, or the export would print whatever was on screen before it was typed.
-window.__colamdSlidesExport = {
-  enter: async () => {
-    if (sourceModeActive) {
-      const content = getContent()
-      exitSourceMode()
-      setMarkdownProgrammatically(content)
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      })
+async function exportSnapshot(format: 'html' | 'image', preset?: 'desktop' | 'mobile'): Promise<void> {
+  const job = beginExport()
+  if (!job) return
+  try {
+    if (!await prepareExportLayout(job, false) || !job.isCurrent()) return
+    const root = document.querySelector<HTMLElement>('#editor .cm-content')
+    if (!root) return
+    const common = { ...getExportStyles(), sourcePath: job.sourcePath }
+    if (format === 'html') {
+      const html = documentHTMLFrom(root)
+      restoreExportLayout(job)
+      await window.electronAPI.exportHTML({ ...common, content: job.content, document: html })
+    } else if (preset) {
+      const html = exportImageHTML(root)
+      const tableLayout = root.dataset.tableLayout ?? ''
+      const background = getComputedStyle(document.body).backgroundColor
+      restoreExportLayout(job)
+      await window.electronAPI.exportImage({ ...common, html, tableLayout, background }, preset)
     }
-    return enterPrintLayout()
-  },
-  exit: () => exitPrintLayout()
+  } catch (error) {
+    restoreExportLayout(job)
+    window.alert(error instanceof Error ? error.message : String(error))
+  } finally {
+    endExport(job)
+  }
 }
 
-// 导出 PDF 打印的是**这个窗口本身**（主进程直接 printToPDF），所以两件事都得在
-// 打印前做完：当前行的源码、光标、选区不该上纸；而且必须先把整篇渲染出来，
-// 否则纸上只有当前视口那一屏（长文档导出截断的根因）。主进程 await 这个钩子。
-/**
- * 导出 HTML 的那份内容。
- *
- * 导出要弹系统保存框，无头环境点不了，所以把「会被写进文件的那段 HTML」单独露出来：
- * 验收脚本（scripts/verify-features.mjs）拿它检查语义标签。只读，不改任何状态。
- */
+async function exportCurrentPDF(slides: boolean): Promise<void> {
+  const job = beginExport()
+  if (!job) return
+  try {
+    await window.electronAPI.exportPDF(slides, job.id)
+  } catch (error) {
+    restoreExportLayout(job)
+    window.alert(error instanceof Error ? error.message : String(error))
+  } finally {
+    endExport(job)
+  }
+}
+
+async function exportCurrentWord(): Promise<void> {
+  const job = beginExport()
+  if (!job) return
+  try {
+    // Diagrams are rendered independently of the editor before the save dialog.
+    const payload = await markdownForWord(job.content)
+    if (job.isCurrent()) await window.electronAPI.exportDOCX({ ...payload, sourcePath: job.sourcePath })
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : String(error))
+  } finally {
+    endExport(job)
+  }
+}
+
+// The app window supplies the live print layout. The main process claims it
+// before showing the dialog and checks the same document again after printing.
+window.__colamdPrintExport = {
+  begin: () => {
+    const job = beginExport()
+    return job && { id: job.id, sourcePath: job.sourcePath }
+  },
+  claim: (id) => {
+    const job = activeExport
+    return job?.id === id && job.isCurrent() ? { id, sourcePath: job.sourcePath } : null
+  },
+  enter: async (id, slides = false) => {
+    const job = id === undefined ? beginExport() : activeExport
+    if (!job || (id !== undefined && job.id !== id)) return false
+    return prepareExportLayout(job, slides)
+  },
+  isCurrent: (id) => activeExport?.id === id && activeExport.isCurrent(),
+  exit: (id) => {
+    if (activeExport && (id === undefined || activeExport.id === id)) endExport(activeExport)
+  },
+}
+
 window.__colamdExportDocumentHTML = (): string => {
   const root = document.querySelector<HTMLElement>('#editor .cm-content')
   return root ? documentHTMLFrom(root) : ''
-}
-
-window.__colamdPrintExport = {
-  enter: async () => {
-    setCleanExport(true)
-    await enterPaperLayout()
-  },
-  exit: () => {
-    exitPaperLayout()
-    setCleanExport(false)
-  }
 }
 
 // 放映幻灯片: the pages are the editor's own blocks, so the document has to be
@@ -1893,6 +1961,7 @@ window.__colamdPrintExport = {
 // whatever was there before the textarea was touched, and presenting that would
 // be presenting the wrong document.
 async function toggleSlideshow(): Promise<void> {
+  invalidateExport()
   if (isPresenting()) {
     stopSlideshow()
     return
@@ -2065,6 +2134,7 @@ async function init(): Promise<void> {
 
   sourceToggleBtnEl().addEventListener('click', toggleSourceMode)
   api.onToggleSourceMode(() => toggleSourceMode())
+  bindSourceTab(sourceEl())
   // Source-mode edits update the word count and mark the doc dirty in real time
   sourceEl().addEventListener('input', () => {
     setDirty()
@@ -2089,6 +2159,7 @@ async function init(): Promise<void> {
       if (tab.filePath === oldPath) tab.filePath = newPath
     }
     if (currentFilePath === oldPath) {
+      invalidateExport()
       currentFilePath = newPath
       applyDocumentFileUrl(fileUrl)
       updateFileTitle()
@@ -2114,16 +2185,10 @@ async function init(): Promise<void> {
 
   api.onMenuSave(() => { void saveCurrent() })
   api.onMenuSaveAs(() => { void saveCurrent(true) })
-  api.onMenuExportPDF(() => api.exportPDF())
-  api.onMenuExportHTML(() => { void exportCurrentHTML() })
-  api.onMenuExportDOCX(async () => {
-    // Diagrams are drawn again for the page rather than reused from the screen
-    // (src/renderer/editor/mermaid-export.ts), so this awaits a render per
-    // diagram before the save dialog opens.
-    const payload = await markdownForWord(getContent(), isChinese())
-    await api.exportDOCX(payload)
-  })
-  api.onMenuExportImage((preset) => { void exportCurrentImage(preset) })
+  api.onMenuExportPDF((slides) => { void exportCurrentPDF(slides) })
+  api.onMenuExportHTML(() => { void exportSnapshot('html') })
+  api.onMenuExportDOCX(() => { void exportCurrentWord() })
+  api.onMenuExportImage((preset) => { void exportSnapshot('image', preset) })
   api.onMenuPlaySlideshow(() => { void toggleSlideshow() })
 
   api.onNewFile(() => {
@@ -2136,6 +2201,7 @@ async function init(): Promise<void> {
   api.onFileOpened((data) => {
     // A document opened into a window that has none yet (a launch with a file)
     // lands in the first tab rather than creating a second one.
+    invalidateExport()
     ensureTab()
     currentFilePath = data.path
     applyDocumentFileUrl(data.fileUrl ?? null)
@@ -2162,6 +2228,7 @@ async function init(): Promise<void> {
     renderTabBar()
   })
   api.onFileChanged((content) => {
+    invalidateExport()
     if (dirty) {
       raiseExternalConflict()
       return

@@ -70,7 +70,9 @@ function pageNumbers(root: Element): number[] {
   for (const line of Array.from(root.children)) {
     const page = pageOfLine(line)
     if (page === null) continue
-    if (line.classList.contains('cm-md-hr')) continue
+    if (line.matches('.cm-md-hr, .cm-md-frontmatter')) continue
+    if (line.matches('.cm-line') && !line.textContent?.trim()
+      && !line.querySelector(':scope > :not(br, img.cm-widgetBuffer)')) continue
     found.add(page)
   }
   return [...found].sort((a, b) => a - b)
