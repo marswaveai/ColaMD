@@ -87,14 +87,27 @@ function hasListSpace(state: EditorState, markTo: number): boolean {
   return ch === ' '
 }
 
+/** 有序列表序号位数对应的挂起宽度类：1 位数走默认，2/3/4+ 位数逐档放宽，确保折行严格对齐正文首字。 */
+function orderedDigitClass(digits: number): string {
+  if (digits >= 4) return 'cm-md-li-d4'
+  if (digits === 3) return 'cm-md-li-d3'
+  if (digits === 2) return 'cm-md-li-d2'
+  return ''
+}
+
 function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: DecorationRange[]): void {
   const selfMark = node.getChild('ListMark')
   // 孤立一个 `-` 或 `1.`（后面还没敲空格）不算成型的列表项，等空格落下再缩进。
   if (!selfMark || !hasListSpace(state, selfMark.to)) return
   pushListItemStart(state, selfMark, node, ranges)
   const afterMark = state.doc.sliceString(selfMark.to, Math.min(selfMark.to + 4, state.doc.length))
+  const isTask = /^ +\[[ xX]\]/.test(afterMark)
   // 有序待办项的序号会被 ListMark 隐藏，只留复选框，不挂 cm-md-li-ordered 以免折行偏右
-  const isOrdered = node.parent?.name === 'OrderedList' && !/^ +\[[ xX]\]/.test(afterMark)
+  const isOrdered = node.parent?.name === 'OrderedList' && !isTask
+  const isUnordered = !isOrdered && !isTask
+  const digitClass = isOrdered
+    ? orderedDigitClass(state.doc.sliceString(selfMark.from, selfMark.to).replace(/[.)]$/, '').length)
+    : ''
   const baseClass = `cm-md-li cm-md-li-${Math.min(listDepth(node), 6)}`
   const tree = syntaxTree(state)
   // 行没有 li 外壳，续行也没有 ListMark。把语法树里已有的归属带到导出层，
@@ -155,8 +168,10 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
     const lineClass = n > first && isBlank
       ? `${baseClass} cm-md-li-blank`
       : (isOrdered
-          ? (n === first ? `${baseClass} cm-md-li-ordered` : `${baseClass} cm-md-li-ordered-cont`)
-          : baseClass)
+          ? [baseClass, n === first ? 'cm-md-li-ordered' : 'cm-md-li-ordered-cont', digitClass].filter(Boolean).join(' ')
+          : (isUnordered
+              ? `${baseClass} ${n === first ? 'cm-md-li-unordered' : 'cm-md-li-unordered-cont'}`
+              : baseClass))
     ranges.push({ from: line.from, to: line.from, deco: Decoration.line({ class: lineClass, attributes: lineAttrs }) })
     // 列表项内的普通缩进续行：CSS 的 cm-md-li-* 已经给了对应层级的左缩进，
     // 藏掉行首源码里的对齐空格/制表符，避免屏幕上叠出双倍缩进。
@@ -1266,15 +1281,18 @@ function collectBlocks(
           hideMarker(state, node.from, node.to, ranges, isActiveLine(state, node.from))
           break
         }
-        // `-` / `*` / `+` 画成真的圆点；`1.` 这种照原样显示，序号就是文件里的字
+        // `-` / `*` / `+` 连同后面那个空格一起画成固定宽度的圆点；
+        // `1.` 连同后面那个空格一起包进 cm-md-listmark（定宽 inline-block），
+        // 让首行正文与折行第二行共用同一个宽度变量，任何字体下严格对齐。
+        const markEnd = node.to + 1
         if (/^[-*+]$/.test(raw) && !isActiveLine(state, node.from)) {
           ranges.push({
             from: node.from,
-            to: node.to,
+            to: markEnd,
             deco: Decoration.replace({ widget: new ListBulletWidget() }),
           })
         } else {
-          ranges.push({ from: node.from, to: node.to, deco: MARK({ class: 'cm-md-listmark' }) })
+          ranges.push({ from: node.from, to: markEnd, deco: MARK({ class: 'cm-md-listmark' }) })
         }
         break
       }
@@ -1304,15 +1322,16 @@ function collectBlocks(
           if (inner.name !== 'Paragraph') continue
           if (mathRanges.some((m) => markFrom >= m.from && markFrom < m.to)) continue
           const lineClass = parsed.kind === 'ordered'
-            ? 'cm-md-li cm-md-li-0 cm-md-li-ordered'
-            : 'cm-md-li cm-md-li-0'
+            ? ['cm-md-li cm-md-li-0 cm-md-li-ordered', orderedDigitClass(parsed.digits.length)].filter(Boolean).join(' ')
+            : 'cm-md-li cm-md-li-0 cm-md-li-unordered'
           ranges.push({ from: line.from, to: line.from, deco: Decoration.line({ class: lineClass }) })
           const hideFrom = line.from + parsed.quoteLen
           if (markFrom > hideFrom) ranges.push({ from: hideFrom, to: markFrom, deco: hide(hideFrom, markFrom) })
+          const markEnd = state.doc.sliceString(markTo, markTo + 1) === ' ' ? markTo + 1 : markTo
           if (parsed.kind === 'bullet' && !isActiveLine(state, markFrom)) {
-            ranges.push({ from: markFrom, to: markTo, deco: Decoration.replace({ widget: new ListBulletWidget() }) })
+            ranges.push({ from: markFrom, to: markEnd, deco: Decoration.replace({ widget: new ListBulletWidget() }) })
           } else {
-            ranges.push({ from: markFrom, to: markTo, deco: MARK({ class: 'cm-md-listmark' }) })
+            ranges.push({ from: markFrom, to: markEnd, deco: MARK({ class: 'cm-md-listmark' }) })
           }
         }
         break

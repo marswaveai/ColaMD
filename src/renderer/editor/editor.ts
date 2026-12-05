@@ -384,7 +384,14 @@ function selectionHTML(view: EditorView, ranges: readonly SelectionRange[]): str
   for (const line of wrapped.querySelectorAll<HTMLElement>('.cm-line')) {
     if (inside.quote) line.classList.remove('cm-md-blockquote')
     for (const depth of inside.listDepths) {
-      if (line.classList.contains(`cm-md-li-${depth}`)) line.classList.remove('cm-md-li', `cm-md-li-${depth}`, 'cm-md-li-start', 'cm-md-li-ordered')
+      if (line.classList.contains(`cm-md-li-${depth}`)) {
+        line.classList.remove(
+          'cm-md-li', `cm-md-li-${depth}`, 'cm-md-li-start',
+          'cm-md-li-ordered', 'cm-md-li-ordered-cont',
+          'cm-md-li-unordered', 'cm-md-li-unordered-cont',
+          'cm-md-li-d2', 'cm-md-li-d3', 'cm-md-li-d4',
+        )
+      }
     }
     if (inside.heading) for (let level = 1; level <= 6; level++) line.classList.remove(`cm-md-atxheading${level}`)
   }

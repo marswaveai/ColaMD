@@ -470,7 +470,7 @@ async function main() {
     check('有序列表长句折行悬挂缩进对齐正文首字而非顶在序号下',
       hangGeom && hangGeom.secondLineLeft !== null &&
       hangGeom.secondLineLeft > hangGeom.markLeft + 8 &&
-      Math.abs(hangGeom.secondLineLeft - hangGeom.firstBodyLeft) <= 8,
+      Math.abs(hangGeom.secondLineLeft - hangGeom.firstBodyLeft) <= 1,
       JSON.stringify(hangGeom))
 
     // 6. 退出列表/删空项后停在空行（即便下方隔空行还有另一张列表），光标 X 坐标立刻与普通段落左对齐，打字不跳
@@ -721,7 +721,7 @@ async function main() {
         && contGeom.cls.includes('cm-md-li-ordered-cont')
         && contGeom.text === '新内容'
         && contGeom.firstLeft !== null && contGeom.contLeft !== null
-        && Math.abs(contGeom.contLeft - contGeom.firstLeft) <= 8,
+        && Math.abs(contGeom.contLeft - contGeom.firstLeft) <= 1,
       `doc=${JSON.stringify(afterContTab)} geom=${JSON.stringify(contGeom)}`)
 
     // 24. 列表续行按 Shift+Tab 或行首退格一次退回顶格（不卡 2 空格）
@@ -753,6 +753,129 @@ async function main() {
         && nestedShift1 === '1. 甲\n    1. 子一\n   新内容\n    2. 子二\n2. 乙'
         && nestedShift2 === '1. 甲\n    1. 子一\n新内容\n    1. 子二\n1. 乙',
       JSON.stringify({ nestedTab1, nestedTab2, nestedShift1, nestedShift2 }))
+
+    // 26. 一级有序与无序列表都和普通正文最左侧齐平，二级起才缩进，折行第二行与首行正文严格对齐
+    const alignDoc = [
+      '普通正文段落',
+      '',
+      '1. ' + '一级有序列表长句测试用于验证顶格对齐以及折行后第二行与首行正文严丝合缝。'.repeat(2),
+      '   1. ' + '二级有序列表长句测试用于验证二级缩进以及折行后第二行与首行正文严丝合缝。'.repeat(2),
+      '   2. 二级第二条',
+      '',
+      '- ' + '一级无序列表长句测试用于验证顶格对齐以及折行后第二行与首行正文严丝合缝。'.repeat(2),
+      '  - ' + '二级无序列表长句测试用于验证二级缩进以及折行后第二行与首行正文严丝合缝。'.repeat(2),
+    ].join('\n')
+    await setDoc(alignDoc)
+    await setCursor(0)
+    await sleep(160)
+    const alignGeom = JSON.parse(await evaluate(renderer, `(() => {
+      const charRect = (el, ch) => {
+        const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        while (w.nextNode()) {
+          const i = w.currentNode.nodeValue.indexOf(ch)
+          if (i >= 0) {
+            const r = document.createRange()
+            r.setStart(w.currentNode, i)
+            r.setEnd(w.currentNode, i + 1)
+            return r.getBoundingClientRect()
+          }
+        }
+        return null
+      }
+      const wrapRect = (el, firstTop) => {
+        const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        while (w.nextNode()) {
+          const t = w.currentNode.nodeValue
+          for (let i = 0; i < t.length; i++) {
+            const r = document.createRange()
+            r.setStart(w.currentNode, i)
+            r.setEnd(w.currentNode, i + 1)
+            const rect = r.getBoundingClientRect()
+            if (rect.width > 0 && rect.top > firstTop + 8) return rect
+          }
+        }
+        return null
+      }
+      const lines = [...document.querySelectorAll('#editor .cm-line')]
+      const find = s => lines.find(l => l.textContent.includes(s))
+      const pL = charRect(find('普通正文段落'), '普').left
+      const o1 = find('一级有序列表长句')
+      const o2 = find('二级有序列表长句')
+      const u1 = find('一级无序列表长句')
+      const u2 = find('二级无序列表长句')
+      const o1Body = charRect(o1, '一')
+      const o2Body = charRect(o2, '二')
+      const u1Body = charRect(u1, '一')
+      const u2Body = charRect(u2, '二')
+      return JSON.stringify({
+        o1Flush: Math.abs(o1.querySelector('.cm-md-listmark').getBoundingClientRect().left - pL),
+        o1Hang: Math.abs(wrapRect(o1, o1Body.top).left - o1Body.left),
+        o2Indent: o2.querySelector('.cm-md-listmark').getBoundingClientRect().left - pL,
+        o2Hang: Math.abs(wrapRect(o2, o2Body.top).left - o2Body.left),
+        u1Flush: Math.abs(u1.querySelector('.cm-md-li-bullet').getBoundingClientRect().left - pL),
+        u1Hang: Math.abs(wrapRect(u1, u1Body.top).left - u1Body.left),
+        u2Indent: u2.querySelector('.cm-md-li-bullet').getBoundingClientRect().left - pL,
+        u2Hang: Math.abs(wrapRect(u2, u2Body.top).left - u2Body.left),
+      })
+    })()`))
+    check('一级有序与无序列表顶格对齐正文、二级起缩进，且折行第二行 0px 对齐',
+      alignGeom.o1Flush <= 1 && alignGeom.o1Hang <= 1 && alignGeom.o2Indent >= 16 && alignGeom.o2Hang <= 1
+        && alignGeom.u1Flush <= 1 && alignGeom.u1Hang <= 1 && alignGeom.u2Indent >= 16 && alignGeom.u2Hang <= 1,
+      JSON.stringify(alignGeom))
+
+    // 27. 三击选中一行不吞行尾换行符，也不在下一行左侧空白区域画出选区色带；跨行停在下一行行首同样不出血
+    const triPt = JSON.parse(await evaluate(renderer, `(() => {
+      const o2 = [...document.querySelectorAll('#editor .cm-line')].find(l => l.textContent.includes('二级有序列表长句'))
+      const r = o2.getBoundingClientRect()
+      return JSON.stringify({ x: Math.round(r.left + 80), y: Math.round(r.top + 12) })
+    })()`))
+    for (const clickCount of [1, 2, 3]) {
+      await renderer.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: triPt.x, y: triPt.y, button: 'left', clickCount })
+      await renderer.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: triPt.x, y: triPt.y, button: 'left', clickCount })
+    }
+    await sleep(160)
+    const triSel = JSON.parse(await evaluate(renderer, `(() => {
+      const view = ${VIEW}
+      const sel = view.state.selection.main
+      const line = view.state.doc.lineAt(sel.from)
+      const o2 = [...document.querySelectorAll('#editor .cm-line')].find(l => l.textContent.includes('二级有序列表长句'))
+      const next = [...document.querySelectorAll('#editor .cm-line')].find(l => l.textContent.includes('二级第二条'))
+      const o2Rect = o2.getBoundingClientRect()
+      const nextRect = next.getBoundingClientRect()
+      const padLeft = parseFloat(getComputedStyle(o2).paddingLeft)
+      const rects = [...document.querySelectorAll('#editor .cm-selectionLayer .cm-selectionBackground')].map(el => el.getBoundingClientRect())
+      return JSON.stringify({
+        exactLine: sel.from === line.from && sel.to === line.to,
+        rectCount: rects.length,
+        bleedsNext: rects.some(r => r.bottom > nextRect.top + 2),
+        wrapAligned: rects.length >= 2 && Math.abs(rects[1].left - (o2Rect.left + padLeft)) <= 1,
+      })
+    })()`))
+    check('三击缩进列表项只选当前行，折行选区贴齐正文且不出血到下一行空白',
+      triSel.exactLine && triSel.rectCount === 2 && !triSel.bleedsNext && triSel.wrapAligned,
+      JSON.stringify(triSel))
+
+    // 即便选区包含换行符（如 Shift+下箭头落到下一行行首），下一行左侧空白也不画色带
+    const crossSel = JSON.parse(await evaluate(renderer, `(() => {
+      const view = ${VIEW}
+      const doc = view.state.doc
+      let cur
+      for (let i = 1; i <= doc.lines; i++) if (doc.line(i).text.includes('二级有序列表长句')) { cur = doc.line(i); break }
+      const nxt = doc.line(cur.number + 1)
+      view.dispatch({ selection: { anchor: cur.from, head: nxt.from } })
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const nextEl = [...document.querySelectorAll('#editor .cm-line')].find(l => l.textContent.includes('二级第二条'))
+        const nextRect = nextEl.getBoundingClientRect()
+        const rects = [...document.querySelectorAll('#editor .cm-selectionLayer .cm-selectionBackground')].map(el => el.getBoundingClientRect())
+        resolve(JSON.stringify({
+          rectCount: rects.length,
+          bleedsNext: rects.some(r => r.bottom > nextRect.top + 2),
+        }))
+      })))
+    })()`))
+    check('选区终点停在下一行行首时不在下一行左侧空白区域画色带',
+      crossSel.rectCount === 2 && !crossSel.bleedsNext,
+      JSON.stringify(crossSel))
 
     reportChecks()
   } finally {

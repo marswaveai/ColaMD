@@ -286,17 +286,16 @@ body.platform-win #titlebar {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
-  /* A tab hugs its filename, inside a floor and a ceiling that are both READ
-     OFF the row's height, so they follow it instead of a past one: twice it so
-     a short name never collapses to a bare square, four times it so a long one
-     stops growing. In between the name decides, and when the row runs out the
-     tabs compress to the floor before the strip starts scrolling. Written as
-     the row's multiples rather than as millimetres of a remembered row: these
-     two numbers used to be 80/160, which was 2x/4x of the 40px row and stayed
-     there when the row became 36px (2026-09-20). */
+  /* Default width is 6x the row height (216px) so titles stay readable and
+     short names like "未命名" have breathing room beside the close button,
+     while the floor stays at 2x (72px) so tabs still compress smoothly as more
+     open and only scroll once every tab hits the floor. Setting `width` along
+     with `flex-basis` makes `#tab-bar` (flex: 0 1 auto) size itself to the
+     default tab width rather than collapsing to short label text (2026-12-05). */
+  flex: 0 1 calc(var(--chrome-row-height) * 6);
+  width: calc(var(--chrome-row-height) * 6);
   min-width: calc(var(--chrome-row-height) * 2);
-  max-width: calc(var(--chrome-row-height) * 4);
+  max-width: calc(var(--chrome-row-height) * 6);
   /* Full row height: the active tab is a column of paper running from the
      window's top edge down into the document, not a chip inside the row. */
   height: 100%;
