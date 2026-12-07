@@ -4,12 +4,13 @@
 // 不再依赖 CodeMirror 默认的 insertNewlineContinueMarkupCommand（它会在松散列表多插空行、
 // 把子列表过继给新同级项、把孤立空首项 `1. ` 直接吞掉）。
 //
-// 无序列表与引用保留既有手感：行中回车续标记、待办框后退格只拆框、空引用行一次回车退出、
-// 缩进落在 `> ` 之后。
+// 无序列表保留既有手感：行中回车续标记、待办框后退格只拆框、缩进落在 `> ` 之后。
+// 引用段落和列表项续段里回车新起一段，空段上回车退出一层引用（与顶层段落一致）。
 
 import { EditorView, keymap } from '@codemirror/view'
-import { EditorSelection, EditorState, Prec, Transaction, type Extension } from '@codemirror/state'
+import { EditorSelection, EditorState, Prec, Transaction, type Extension, type Line } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
+import type { SyntaxNode } from '@lezer/common'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown'
 import {
   BULLET_INDENT,
@@ -30,9 +31,45 @@ import {
   type BlockItem,
   type ParsedListLine,
 } from './list-model'
+import { hiddenRangeAt } from './paragraph-layout'
 
 const BULLET_INDENT_STR = ' '.repeat(BULLET_INDENT)
+const QUOTE_BLANK_RE = /^[ \t]*(?:>[ \t]*)+$/
+
+/** 续行和续段都沿用所在列表项的缩进。 */
+function continuationParagraph(state: EditorState, line: Line, body: number): boolean {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(body, 1); node; node = node.parent) {
+    if (node.name !== 'Paragraph' && node.name !== 'Task') continue
+    const item = node.parent
+    return item?.name === 'ListItem' && item.from < line.from
+  }
+  return false
+}
 const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false })
+
+/** 清除当前空项的列表标记，既有引用空行留在原处。 */
+function exitListItem(view: EditorView, line: Line, quoteLen: number): boolean {
+  const { state } = view
+  const from = line.from + quoteLen
+  const prefix = line.text.slice(0, quoteLen).trimEnd()
+  const separator = `${prefix}\n`
+  const strip = { from, to: line.to, insert: '' }
+  for (const [before, after] of [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [0, 2]]) {
+    if (after && line.number === state.doc.lines) continue
+    const changes = state.changes([
+      { from: line.from, insert: separator.repeat(before) },
+      strip,
+      ...(after ? [{ from: line.to + 1, insert: separator.repeat(after) }] : []),
+    ])
+    const anchor = changes.mapPos(line.to, 1)
+    const spec = { changes, selection: { anchor } }
+    if (hiddenRangeAt(state.update(spec).state, anchor)) continue
+    view.dispatch({ ...spec, scrollIntoView: true, userEvent: 'input' })
+    return true
+  }
+  view.dispatch({ changes: strip, selection: { anchor: from }, scrollIntoView: true, userEvent: 'input' })
+  return true
+}
 
 function getTreeAndFm(state: EditorState) {
   return { tree: syntaxTree(state), fmEnd: frontmatterEnd(state.doc) }
@@ -54,11 +91,28 @@ function parseOrderDigits(digits: string): number {
  */
 function handleEnter(view: EditorView): boolean {
   const { state } = view
-  if (state.selection.ranges.length > 1) return false
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
   const range = state.selection.main
   const { tree, fmEnd } = getTreeAndFm(state)
 
   const startLine = state.doc.lineAt(range.from)
+  if (startLine.from > fmEnd) {
+    // 续作者原有的缩进代码行，不经过引用正文判定。
+    let code: SyntaxNode | null = tree.resolveInner(range.from, -1)
+    while (code && code.name !== 'CodeBlock') code = code.parent
+    if (code) {
+      const first = state.doc.lineAt(code.from)
+      const prefix = state.sliceDoc(first.from, code.from)
+      // 引用中的缩进代码没有可依赖的默认容器续行。复用代码的第一个结构前缀。
+      if (/^[ \t>]+$/.test(prefix) && prefix.includes('>') && state.doc.lineAt(range.to).number === startLine.number) {
+        const insert = '\n' + prefix
+        view.dispatch({ changes: { from: range.from, to: range.to, insert },
+          selection: { anchor: range.from + insert.length }, scrollIntoView: true, userEvent: 'input' })
+        return true
+      }
+      return false
+    }
+  }
   if (isExcludedLine(state.doc, tree, startLine.number, fmEnd)) return false
 
   // 有序列表项（含在单项内部有选区时，先删选区再续下一项）
@@ -75,28 +129,31 @@ function handleEnter(view: EditorView): boolean {
 
   if (!range.empty) return false
 
-  // 纯空引用行：一次回车剥一层 `> `（多层引用保留外层 `> ` 后的单个空格）
-  if (/^[ \t]*(?:>[ \t]*)+$/.test(startLine.text)) {
+  // 纯空引用行（空段）：一次回车退出一层引用（多层引用保留外层 `> ` 后的单个空格）。
+  // 空段两侧只剩 `>` 的分隔行一起退一层，否则退出后留下一行看得见的空 `>`。
+  if (QUOTE_BLANK_RE.test(startLine.text)) {
     const lastGt = startLine.text.lastIndexOf('>')
     if (range.head >= startLine.from + lastGt + 1) {
       const depth = countQuotes(startLine.text)
-      if (depth <= 1) {
-        view.dispatch({
-          changes: { from: startLine.from, to: startLine.to, insert: '' },
-          selection: { anchor: startLine.from },
-          scrollIntoView: true,
-          userEvent: 'input',
-        })
-      } else {
-        const beforeLast = startLine.text.slice(0, lastGt).replace(/[ \t]+$/, '')
-        const kept = `${beforeLast} `
-        view.dispatch({
-          changes: { from: startLine.from, to: startLine.to, insert: kept },
-          selection: { anchor: startLine.from + kept.length },
-          scrollIntoView: true,
-          userEvent: 'input',
-        })
+      const blank = (n: number) => QUOTE_BLANK_RE.test(state.doc.line(n).text) && countQuotes(state.doc.line(n).text) === depth
+      let first = startLine.number, last = startLine.number
+      while (first > 1 && blank(first - 1)) first--
+      while (last < state.doc.lines && blank(last + 1)) last++
+      const outer = (text: string) => depth <= 1 ? '' : text.slice(0, text.lastIndexOf('>')).replace(/[ \t]+$/, '')
+      const lines: string[] = []
+      let anchor = state.doc.line(first).from
+      for (let n = first; n <= last; n++) {
+        const text = outer(state.doc.line(n).text)
+        const kept = n === startLine.number && depth > 1 ? `${text} ` : text
+        if (n === startLine.number) anchor += lines.reduce((sum, line) => sum + line.length + 1, 0) + kept.length
+        lines.push(kept)
       }
+      view.dispatch({
+        changes: { from: state.doc.line(first).from, to: state.doc.line(last).to, insert: lines.join('\n') },
+        selection: { anchor },
+        scrollIntoView: true,
+        userEvent: 'input',
+      })
       return true
     }
   }
@@ -105,10 +162,16 @@ function handleEnter(view: EditorView): boolean {
   //   · 顶格或带缩进的普通行（含未带空格的 `1.`、`  1.`、`1.\t`）直接放行普通换行，
   //     防止被懒续行塞缩进，或被官方命令误当空列表项删空/续出 `2.`；
   //   · 普通引用行（含 `> 1.`、`> 1.\t甲`）手动续当前引用前缀，不触发伪列表续号。
+  // 引用段落和列表项的续段里，回车和顶层一样新起一段：中间隔一行只有容器标记的分隔，
+  // 新段落带上同样的引用前缀与缩进。段落排版把分隔收成段距（见 paragraph-layout）。
   if (!startParsed) {
-    const quotePrefix = QUOTE_PREFIX_RE.exec(startLine.text)?.[0]
-    if (!quotePrefix) return false
-    const insert = `\n${quotePrefix}`
+    const quotePrefix = QUOTE_PREFIX_RE.exec(startLine.text)?.[0] ?? ''
+    const lead = /^[ \t]*/.exec(startLine.text.slice(quotePrefix.length))![0]
+    const indent = quotePrefix || continuationParagraph(state, startLine, startLine.from + quotePrefix.length + lead.length)
+      ? lead : ''
+    if (!quotePrefix && !indent) return false
+    const prefix = quotePrefix + indent
+    const insert = `\n${prefix.replace(/[ \t]+$/, '')}\n${prefix}`
     view.dispatch({
       changes: { from: range.head, to: range.head, insert },
       selection: { anchor: range.head + insert.length },
@@ -122,14 +185,7 @@ function handleEnter(view: EditorView): boolean {
   // 嵌套空项先退一级，一级空项直接清空前缀退出列表。
   if (startParsed.kind === 'bullet' && startParsed.isEmpty && range.head >= startLine.from + startParsed.contentOffset) {
     if (startParsed.lead > 0) return indentSingleLine(view, startLine.number, -1)
-    const delFrom = startLine.from + startParsed.quoteLen
-    view.dispatch({
-      changes: { from: delFrom, to: startLine.to, insert: '' },
-      selection: { anchor: delFrom },
-      scrollIntoView: true,
-      userEvent: 'input',
-    })
-    return true
+    return exitListItem(view, startLine, startParsed.quoteLen)
   }
 
   // 无序项正文首字前（`- |甲`）：与有序项 2b 一致，在上方插入完整的空同级项，光标留在原正文前。
@@ -185,14 +241,7 @@ function handleOrderedEnter(
       return true
     }
     // 1c. 非首空项（如 `1. 甲\n2. ` 或 `1. \n2. `）：删除列表前缀退出列表（引用内保留 `> `）
-    const delFrom = line.from + self.quoteLen
-    view.dispatch({
-      changes: { from: delFrom, to: line.to, insert: '' },
-      selection: { anchor: delFrom },
-      scrollIntoView: true,
-      userEvent: 'input',
-    })
-    return true
+    return exitListItem(view, state.doc.line(line.number), self.quoteLen)
   }
 
   // 2. 非空项：按光标位置决定切分方式

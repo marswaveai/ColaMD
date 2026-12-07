@@ -179,7 +179,8 @@ const scenarios = [
   { name: '有内容项后连按两次回车退出列表', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. 甲\n', expectHead: (d) => d.length },
   // 隔着空行彼此独立，都从 1. 起算（2026-11-20 橘子拍板）
   { name: '隔着空行敲 1. 空格保持 1. 不跨空行联动', doc: '1. 甲\n2. 乙\n\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. 乙\n\n1. ', expectHead: (d) => d.length },
-  { name: '中间空项回车退出形成空行后下方归 1.', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Enter'], expect: '1. 甲\n\n1. 丙', expectHead: () => 5 },
+  // 两项之间只隔一行空行会被段落排版收成分隔，退出时补成三行、光标在中间那行（看得见的空段）。
+  { name: '中间空项回车退出形成空段后下方归 1.', doc: '1. 甲\n2. \n3. 丙', cursor: (d) => [at(d, '2. ') + 3], keys: ['Enter'], expect: '1. 甲\n\n\n\n1. 丙', expectHead: () => 6 },
   { name: '紧贴上一项敲 1. 空格顺延成下一号', doc: '1. 甲\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. ', expectHead: (d) => d.length },
   // 有序列表高级结构：进位护缩进、带子列表行尾回车、子树联动、首项禁 Tab、多行选区 Tab、软换行
   { name: '9. 涨成 10. 时旧 3 空格子项自动补缩进不脱钩', doc: '8. 甲\n9. 乙\n   1. 子', cursor: (d) => [at(d, '甲') + 1], keys: ['Enter'], expect: '8. 甲\n9. \n10. 乙\n    1. 子' },
@@ -482,11 +483,14 @@ async function main() {
       const paraLeft = v.coordsAtPos(0)?.left ?? null
       const caretPos = v.state.selection.main.head
       const caretLeft = v.coordsAtPos(caretPos)?.left ?? null
-      const lineIdx = v.state.doc.lineAt(caretPos).number - 1
-      const lineCls = [...document.querySelectorAll('#editor .cm-line')][lineIdx]?.className ?? ''
+      // 段落排版会把分隔空行并进相邻行，不能按行号数 .cm-line。
+      const at = v.domAtPos(caretPos).node
+      const lineCls = (at.nodeType === 1 ? at : at.parentElement)?.closest('.cm-line')?.className ?? ''
       return JSON.stringify({ paraLeft, caretLeft, lineCls })
     })()`))
+    // 后面隔空行还有一项：退出留下的空行补成三行、光标在中间，才是看得见的空段（见 paragraph-layout）。
     check('退出列表后空行不残留列表缩进且光标立刻对齐正文左缘',
+      (await docOf()) === '新增付费用户\n\n1. 测试\n2. 测试\n\n\n\n8. 甲' &&
       emptyLineGeom.paraLeft !== null &&
       emptyLineGeom.caretLeft !== null &&
       (!emptyLineGeom.lineCls.includes('cm-md-li') || emptyLineGeom.lineCls.includes('cm-md-li-blank')) &&
@@ -644,14 +648,14 @@ async function main() {
         && (await docOf()) === '说明\n\n-\t\n\n',
       `state=${JSON.stringify(bulletTabState)} doc=${JSON.stringify(await docOf())}`)
 
-    // 21. 引用行 `> 1.` 后按 Tab 插入制表符而非空格，不触发列表格式且回车只续 `> `
+    // 21. 引用行 `> 1.` 后按 Tab 插入制表符而非空格，不触发列表格式；回车按引用段落新起一段，不续号
     await setDoc('> 1.')
     await setCursor(4)
     await press(renderer, 'Tab')
     const quoteAfterNumCls = await evaluate(renderer, `[...document.querySelectorAll('#editor .cm-line')][0]?.className ?? ''`)
     await press(renderer, 'Enter')
     check('引用内 1. 后按 Tab 不触发列表格式且回车只续引用',
-      (await docOf()) === '> 1.\t\n> ' && !quoteAfterNumCls.includes('cm-md-li'),
+      (await docOf()) === '> 1.\t\n>\n> ' && !quoteAfterNumCls.includes('cm-md-li'),
       `doc=${JSON.stringify(await docOf())} cls=${JSON.stringify(quoteAfterNumCls)}`)
 
     // 22. 双击隔空行后有序列表的 `1.` 选中数字，改回 `2` 后同组顺延为 `2. 乙 / 3. 丙`
