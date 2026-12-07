@@ -53,6 +53,12 @@ export function tableCodeSpans(text: string): CodeSpan[] {
   return spans
 }
 
+/**
+ * 格子里的 `\|` 是表格层的转义，按 GFM 在解析行内内容之前还原成 `|`，代码和公式里也一样；
+ * 公式要真正的双竖线写 `\Vert`。交给 KaTeX 前用它还原，否则 `\|` 会被画成 ‖。
+ */
+export const unescapeTablePipes = (text: string): string => text.replace(/\\\|/g, '|')
+
 /** 只有代码外且未转义的竖线才是分格符。偏移相对原文，绝不改写待解析文本。 */
 export function tablePipes(text: string, start = 0): number[] {
   const spans = text.includes('`') ? tableCodeSpans(text.slice(start)) : []

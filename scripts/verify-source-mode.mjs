@@ -406,7 +406,8 @@ try {
     const [rect] = viewportProbe.sourceCarets([${h2Offset}])
     // 等大纲点击锁释放再触发手动滚动
     await new Promise(r => setTimeout(r, 1700))
-    ta.scrollTop = Math.max(0, rect.top - 10)
+    // sourceCarets 给的是视口坐标；点大纲后文本框已经滚过，要换算成内容里的位置再滚。
+    ta.scrollTop = Math.max(0, ta.scrollTop + rect.top - ta.getBoundingClientRect().top - ta.clientTop - 10)
     ta.dispatchEvent(new Event('scroll'))
     for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame)
     const btns = [...document.querySelectorAll('#outline-list button')]
