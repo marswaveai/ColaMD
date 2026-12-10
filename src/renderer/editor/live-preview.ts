@@ -341,9 +341,24 @@ export const documentFileUrlField = StateField.define<string | null>({
   },
 })
 
+/**
+ * 外壳可以接管图片地址的解析：例如宿主用自定义 scheme 托管磁盘图片（`file://` 在
+ * 那里加载不了），或者相对路径解析后还要带上访问令牌。收到的是去掉尖括号的原始地址
+ * 和当前文档的 fileUrl；返回 null 表示不接管，按默认规则解析。只影响画到屏幕上的
+ * 地址，文件里写的那串路径不动。在创建编辑器或载入文档之前设置。
+ */
+export type ImageUrlResolver = (src: string, base: string | null) => string | null
+let imageUrlResolver: ImageUrlResolver | null = null
+
+export function setImageUrlResolver(resolver: ImageUrlResolver | null): void {
+  imageUrlResolver = resolver
+}
+
 /** 把文件里的图片地址解析成浏览器能加载的地址。 */
 function resolveImageSrc(raw: string, base: string | null): string {
   const value = raw.trim().replace(/^<|>$/g, '')
+  const custom = imageUrlResolver?.(value, base)
+  if (custom != null) return custom
   if (/^(?:https?:|file:|data:|blob:)/i.test(value)) return value
   if (!base) return value
   try {

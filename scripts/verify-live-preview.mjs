@@ -22,7 +22,7 @@ const cache = new Map()
 function load(path) {
   if (cache.has(path)) return cache.get(path)
   let source = readFileSync(path, 'utf8')
-  if (path.endsWith('/live-preview.ts')) source += '\nexport { parseRefresh, buildDecorations }'
+  if (path.endsWith('/live-preview.ts')) source += '\nexport { parseRefresh, buildDecorations, resolveImageSrc }'
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
   } }).outputText
@@ -43,7 +43,7 @@ function load(path) {
   vm.runInThisContext(`(function(require,exports,setTimeout){${code}\n})`)(localRequire, exports, callback => timers.push(callback))
   return exports
 }
-const { parseRefresh, buildDecorations, decorationsRefreshEffect, livePreviewField } =
+const { parseRefresh, buildDecorations, decorationsRefreshEffect, livePreviewField, resolveImageSrc, setImageUrlResolver, documentFileUrlField, setDocumentFileUrlEffect } =
   load(resolve(root, 'src/renderer/editor/live-preview.ts'))
 
 function refreshCase(name, oldLength, parsed, changes, nextParsed, expected) {
@@ -146,5 +146,45 @@ for (const [doc, math, highlights, excluded] of fixtures) {
     assert.equal(scans, /[$\\]/.test(doc) ? 1 : 0, '无公式定界符跳过公式扫描')
   })
 }
+const base = 'file:///Users/me/notes/doc.md'
+check('图片地址：未设解析钩子时保持原有规则', () => {
+  assert.equal(resolveImageSrc('img/a.png', base), 'file:///Users/me/notes/img/a.png')
+  assert.equal(resolveImageSrc(' <../shared/a b.png> ', base), 'file:///Users/me/shared/a%20b.png')
+  assert.equal(resolveImageSrc('https://example.com/a.png', base), 'https://example.com/a.png')
+  assert.equal(resolveImageSrc('data:image/png;base64,AA', base), 'data:image/png;base64,AA')
+  assert.equal(resolveImageSrc('img/a.png', null), 'img/a.png')
+})
+check('图片地址：解析钩子接管、放行与卸下', () => {
+  const calls = []
+  setImageUrlResolver((src, from) => {
+    calls.push([src, from])
+    return /^https?:/.test(src) ? null : 'app-image://local/' + encodeURIComponent(src)
+  })
+  try {
+    assert.equal(resolveImageSrc(' <img/a b#1.png> ', base), 'app-image://local/img%2Fa%20b%231.png')
+    assert.deepEqual(calls[0], ['img/a b#1.png', base], '钩子拿到去掉尖括号的原始地址和文档地址')
+    assert.equal(resolveImageSrc('https://example.com/a.png', base), 'https://example.com/a.png', '返回 null 走默认规则')
+  } finally {
+    setImageUrlResolver(null)
+  }
+  assert.equal(resolveImageSrc('img/a.png', base), 'file:///Users/me/notes/img/a.png', '卸下后恢复默认')
+})
+check('图片地址：钩子结果画到屏幕上，源码字节不变', () => {
+  const doc = '前文\n\n![图](<img/a b.png>)\n'
+  setImageUrlResolver(src => 'app-image://local/' + encodeURIComponent(src))
+  try {
+    const state = EditorState.create({ doc, extensions: [markdown(), documentFileUrlField] })
+      .update({ effects: setDocumentFileUrlEffect.of(base) }).state
+    const sources = []
+    for (let c = buildDecorations(state, null).iter(); c.value; c.next()) {
+      const widget = c.value.spec.widget
+      if (widget?.constructor.name === 'ImageWidget') sources.push(widget.src)
+    }
+    assert.deepEqual(sources, ['app-image://local/img%2Fa%20b.png'])
+    assert.equal(state.doc.toString(), doc)
+  } finally {
+    setImageUrlResolver(null)
+  }
+})
 console.log(`装饰层专项：${passed} 通过，${failed} 失败`)
 if (failed) throw new Error('装饰层专项失败')
