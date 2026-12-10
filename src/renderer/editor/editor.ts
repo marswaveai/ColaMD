@@ -214,7 +214,7 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     if (href && !href.startsWith('#')) {
       e.preventDefault()
       e.stopPropagation()
-      window.electronAPI.openExternal(href)
+      window.electronAPI?.openExternal?.(href)
     }
   }, true)
 

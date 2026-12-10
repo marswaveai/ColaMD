@@ -142,7 +142,7 @@ export function showFontSettingsModal(): void {
   fontList.className = 'font-modal-list'
   fontList.style.display = 'none'
   let fontNames: string[] = []
-  void window.electronAPI.listSystemFonts?.().then((fonts) => {
+  void window.electronAPI?.listSystemFonts?.().then((fonts) => {
     if (!fonts.length) return
     fontNames = fonts
     if (document.activeElement === familyInput) renderFontList(familyInput.value)

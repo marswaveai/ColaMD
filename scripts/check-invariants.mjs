@@ -56,6 +56,18 @@ check('网页体验版 src/web/ 不引用 electronAPI', () => {
   }
 })
 
+// 2（续）编辑器核心被网页体验版原样复用，那里没有 electronAPI：核心里的调用一律可选链（vite.web.config.ts）
+check('编辑器核心 src/renderer/editor/ 对 electronAPI 只做可选调用', () => {
+  const files = listFiles('src/renderer/editor', (f) => /\.(ts|tsx)$/.test(f))
+  assert.ok(files.length > 0, 'src/renderer/editor/ should contain source files')
+  for (const file of files) {
+    for (const [index, line] of read(file).split('\n').entries()) {
+      const unguarded = /\belectronAPI\.(?!\?)/.test(line) || /\belectronAPI\?\.\w+\(/.test(line)
+      assert.ok(!unguarded, `${file}:${index + 1} must call electronAPI as electronAPI?.method?.()`)
+    }
+  }
+})
+
 // 3. 编辑器核心不直接导入带 Emoji 扩展的默认 markdownLanguage（docs/editor-architecture.md）
 check('编辑器不直接导入 @codemirror/lang-markdown 的 markdownLanguage', () => {
   const files = listFiles('src/renderer/editor', (f) => f.endsWith('.ts'))

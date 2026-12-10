@@ -158,7 +158,8 @@ export function runFormatCommand(view: EditorView, id: FormatCommandId): void {
         return
       }
     }
-    void window.electronAPI.readClipboardText().then((text) => {
+    // 网页版等外壳可能没有桥：读不到剪贴板就当里面没有链接。
+    void (window.electronAPI?.readClipboardText?.() ?? Promise.resolve('')).then((text) => {
       const url = text.trim()
       if (!/^https?:\/\/\S+$/i.test(url)) return
       wrapLink(view, url)
