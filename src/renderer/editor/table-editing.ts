@@ -111,6 +111,30 @@ class TableBoundary extends WidgetType {
   }
 }
 
+// WebKit（Safari / WKWebView）确认组字的那一下 Enter，事件顺序和 Chromium 相反：
+// compositionend 先到，随后的 keydown 已是 isComposing=false（keyCode 仍是 229）。
+// 单元格与表格旁段落这两个自建输入框的 compositionend 会被 CodeMirror 忽略（widget 的
+// ignoreEvent），CM 自带的「组字刚结束的 100ms 内吞掉按键」保护于是够不到它们：
+// 确认拼音的 Enter 会被当成「跳到下一格 / 另起一段」。这里补上同一条保护。
+// 只管这三个键：它们在自建输入框和表格键位里都有动作；字母键的 229 一律放行给输入法。
+const IME_CONFIRM_WINDOW_MS = 100
+const IME_CONFIRM_KEYS = ['Enter', 'Tab', 'Escape']
+let widgetCompositionEndedAt = -Infinity
+
+function noteWidgetCompositionEnd(): void {
+  widgetCompositionEndedAt = Date.now()
+}
+
+function justEndedWidgetComposition(): boolean {
+  return Date.now() - widgetCompositionEndedAt < IME_CONFIRM_WINDOW_MS
+}
+
+/** 这次 Enter / Tab / Escape 是不是输入法确认组字的尾巴：组字中、keyCode 229，或刚结束组字。 */
+function isImeConfirmKey(event: KeyboardEvent): boolean {
+  if (!IME_CONFIRM_KEYS.includes(event.key)) return false
+  return event.isComposing || event.keyCode === 229 || justEndedWidgetComposition()
+}
+
 class EmptyTableCell extends WidgetType {
   constructor(readonly column: number, readonly align: string, readonly allowInput: boolean, readonly header: boolean) { super() }
   eq(other: EmptyTableCell): boolean { return this.column === other.column && this.align === other.align && this.allowInput === other.allowInput && this.header === other.header }
@@ -141,10 +165,16 @@ class EmptyTableCell extends WidgetType {
       if (focus) view.focus()
     }
     input.addEventListener('input', event => { if (!(event as InputEvent).isComposing) commit() })
-    input.addEventListener('compositionend', () => { queueMicrotask(commit) })
+    input.addEventListener('compositionend', () => { noteWidgetCompositionEnd(); queueMicrotask(commit) })
     input.addEventListener('blur', () => commit(false))
     input.addEventListener('keydown', event => {
       if (event.isComposing) return
+      if (isImeConfirmKey(event)) {
+        // 组字已经上屏，这一下只是确认：不跳格、不换行，也别让 CM 的 Enter 绑定接到
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault()
         event.stopPropagation()
@@ -208,6 +238,7 @@ class TableParagraphInput extends WidgetType {
     input.addEventListener('compositionstart', () => { composing = true })
     input.addEventListener('compositionend', event => {
       composing = false
+      noteWidgetCompositionEnd()
       if (event.data) commit(input.textContent || event.data)
       else input.textContent = ''
     })
@@ -229,6 +260,11 @@ class TableParagraphInput extends WidgetType {
     })
     input.addEventListener('keydown', event => {
       if (event.isComposing || composing) return
+      if (isImeConfirmKey(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if ((event.metaKey || event.ctrlKey) && ['a', 'z'].includes(event.key.toLowerCase())) {
         event.preventDefault()
         event.stopPropagation()
@@ -1917,6 +1953,12 @@ export const tableEditing = [
       scrollIntoView: tr.scrollIntoView,
     }
   }),
+  // 自建输入框提交组字时会把焦点交回 CM，确认用的那一下 Enter 于是落在 CM 的内容区上。
+  // 比表格键位更早拦下它（keymap 统一挂在默认优先级的 keydown 处理器上）。
+  Prec.highest(EditorView.domEventHandlers({
+    // 返回 true 即吞掉（CM 会 preventDefault）。组字进行中的按键必须放行给输入法。
+    keydown: event => !event.isComposing && justEndedWidgetComposition() && isImeConfirmKey(event),
+  })),
   Prec.highest(keymap.of([
     { key: 'Tab', run: view => navigate(view, 1) },
     { key: 'Shift-Tab', run: view => navigate(view, -1) },
