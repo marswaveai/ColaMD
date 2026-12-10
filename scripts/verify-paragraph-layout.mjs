@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import ts from 'typescript'
@@ -11,7 +12,7 @@ import { assertBuildFresh } from './build-freshness.mjs'
 import { verifyWorkdir, stopVerifyApp } from './verify-workdir.mjs'
 
 assertBuildFresh()
-const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 
 let count = 0
 function check(name, actual, expected = true) {

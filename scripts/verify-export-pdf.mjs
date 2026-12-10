@@ -10,12 +10,13 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 
 import { assertBuildFresh } from './build-freshness.mjs'
 import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
 
-const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const APP = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 assertBuildFresh()
 const { dir: WORK, udd } = verifyWorkdir('export-pdf')
 const EVIDENCE = mkdtempSync(join(tmpdir(), 'colamd-pdf-export-evidence-'))
