@@ -288,6 +288,41 @@ try {
         check(`${kind} 组字期间切${mode}往返字节正确`, await doc() === expected, await doc())
       }
     },
+    async imeWebkitConfirm() {
+      // Safari / WKWebView 确认组字的事件顺序：compositionend 先到，随后 keydown(Enter) 的
+      // isComposing 已是 false、keyCode 是 229。Chromium 的 CDP 组字产生不了这个顺序，
+      // 这里在页面里按 WebKit 顺序派发，验两个自建输入框不把确认键当成跳格或换段。
+      const confirmLikeWebKit = text => evaluate(`(async () => {
+        const input = document.activeElement
+        input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+        input.textContent = ${JSON.stringify(text)}
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: ${JSON.stringify(text)} }))
+        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: ${JSON.stringify(text)} }))
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const confirm = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
+        Object.defineProperty(confirm, 'keyCode', { get: () => 229 })
+        ;(document.activeElement || input).dispatchEvent(confirm)
+        for (let i = 0; i < 2; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+      })()`)
+      const line = () => evaluate('v.state.doc.lineAt(v.state.selection.main.head).number')
+      const original = '| 名称 | 值 |\n|---|---|\n|   | 一 |\n| 二 | 三 |\n'
+      await setDoc(original)
+      await clickCell(1, 0)
+      check('空格子输入框已聚焦', await evaluate(`document.activeElement?.classList.contains('cm-md-table-input')`))
+      await confirmLikeWebKit('中')
+      check('WebKit 顺序确认 Enter 只上屏不跳格', await doc() === original.replace('|   |', '| 中 |') && await line() === 3, JSON.stringify({ doc: await doc(), line: await line() }))
+      await sleep(150)
+      await key('Enter')
+      check('组字结束后普通 Enter 照常跳到下一行', await line() === 4, String(await line()))
+      const noNewline = '| A | B |\n|---|---|\n| text | value |'
+      await setDoc(noNewline)
+      await sleep(600)
+      await select('value', 5)
+      await key('ArrowDown')
+      check('表格旁临时段落输入框已聚焦', await evaluate(`document.activeElement?.classList.contains('cm-md-table-paragraph-input')`))
+      await confirmLikeWebKit('段')
+      check('WebKit 顺序确认 Enter 不另起一段', await doc() === noNewline + '\n\n段', await doc())
+    },
     async imeLayout() {
       const original = '| A | B |\n|---|---|\n| 1 | label |\n'
       const digits = '1234567890'.repeat(14)
