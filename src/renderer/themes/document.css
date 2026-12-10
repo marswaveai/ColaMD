@@ -120,14 +120,22 @@
   margin: 1em 0;
   border-collapse: collapse;
   width: 100%;
-  table-layout: fixed;
 }
+
+/* 列数或不可拆内容超过版心时，只滚动表格。常规表格仍按内容自动分列。 */
+.colamd-document .colamd-table-scroll {
+  container-type: inline-size;
+  margin: 1em 0;
+  overflow-x: auto;
+}
+
+.colamd-document .colamd-table-scroll > table { margin: 0; }
 
 .colamd-document th,
 .colamd-document td {
   overflow-wrap: anywhere;
   word-break: normal;
-  padding: 8px 12px;
+  padding: 8px clamp(4px, 1.5cqi, 12px);
   border: 1px solid var(--border-color);
 }
 

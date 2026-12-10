@@ -33,6 +33,7 @@ import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } 
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteDefinitions, footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
+import { unescapeTablePipes } from '../../shared/markdown-tables'
 
 /** 给区间加样式类，不隐藏任何字符。 */
 const MARK = Decoration.mark.bind(Decoration)
@@ -741,7 +742,8 @@ function scanDocumentMath(text: string, excluded: Excluded[], tables: Excluded[]
     if (!/[$\\]/.test(slice)) continue
     const inner = scanMath(slice, sliceExcluded(excluded, cell.from, cell.to))
     for (const r of inner) {
-      out.push({ from: cell.from + r.from, to: cell.from + r.to, code: r.code, block: false })
+      // 格内的 `\|` 是表格层的转义，交给 KaTeX 前按 GFM 还原，否则会画成 ‖。
+      out.push({ from: cell.from + r.from, to: cell.from + r.to, code: unescapeTablePipes(r.code), block: false })
     }
   }
   out.sort((a, b) => a.from - b.from)
@@ -1145,7 +1147,9 @@ function collectHTML(
     }
     let parent = node.node.parent
     while (parent && parent.name !== 'TableCell') parent = parent.parent
-    const source = state.doc.sliceString(node.from, node.to)
+    // 格子里属性值中的 `|` 写成了 `\|` 才不分格，画之前按 GFM 还原（见 unescapeTablePipes）。
+    const raw = state.doc.sliceString(node.from, node.to)
+    const source = parent ? unescapeTablePipes(raw) : raw
     const widget = parent && /^<br\s*\/?\s*>$/i.test(source) ? TableBreakWidget : HTMLWidget
     ranges.push({
       from: node.from,
