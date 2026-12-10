@@ -291,9 +291,9 @@ LLM 生成的 Markdown 常常在段落之间留一串空行，读起来松垮。
 
 ### 公众号排版模式（WeChat article formatting）
 
-**Source:** User request (2026-10-06).
+**Source:** User request (2026-10-06), [#220](https://github.com/marswaveai/ColaMD/issues/220).
 
-**Need:** 稿子写完要贴进公众号，但现在复制出去的是给网页看的 HTML：粘进公众号编辑器之后背景被抹掉、宽度撑爆、代码块散架。要的是一个**模式**——点进去之后，复制拿到的就是微信公众号编辑器吃得下的那种 HTML。用户对要求的原话是「不支持背景，宽度也有要求，反正有一堆要求」，这一堆要求就是下面这些。
+**Need:** 稿子写完要贴进公众号，但现在复制出去的是给网页看的 HTML：粘进公众号编辑器之后背景被抹掉、宽度撑爆、代码块散架，也会被公众号后台的粘贴归一化补出多余缩进或空行（2026-12-10 针对 #220 实测剪贴板 `text/html` 本身是干净语义标签，无空段落、无首行缩进）。要的是一个**模式**——点进去之后，复制拿到的就是微信公众号编辑器吃得下的那种 HTML。用户对要求的原话是「不支持背景，宽度也有要求，反正有一堆要求」，这一堆要求就是下面这些。
 
 **Constraints（公众号编辑器的硬规矩，写下来免得重新踩）:**
 
@@ -428,7 +428,7 @@ The maintainer also raised the mirror idea on 2026-09-11: ColaMD itself could sh
 
 ### Import local images
 
-**Source:** [#21](https://github.com/marswaveai/ColaMD/issues/21)
+**Source:** [#21](https://github.com/marswaveai/ColaMD/issues/21), [#221](https://github.com/marswaveai/ColaMD/issues/221)
 
 **Need:** Insert local images into Markdown without compromising editor stability or document content.
 
@@ -501,9 +501,15 @@ Declined (2026-10-08). A tap is a second distribution channel that has to be kep
 
 ### Theme following the system appearance
 
-**Source:** [#113](https://github.com/marswaveai/ColaMD/issues/113), [PR #116](https://github.com/marswaveai/ColaMD/pull/116)
+**Source:** [#113](https://github.com/marswaveai/ColaMD/issues/113), [PR #116](https://github.com/marswaveai/ColaMD/pull/116), [#217](https://github.com/marswaveai/ColaMD/issues/217)
 
-Declined (2026-09-21). Two reasons, both visible in the proposed PR. It is a default behaviour change with no switch, so a reader who picked a theme would have it overridden by the OS, and the automatic switch writes its choice into the saved theme, so a chosen theme is lost and does not come back. The payoff is small: the theme menu is one click away, and it is the reader who knows whether a document wants light or dark paper. Recorded here so the same request does not have to be re-argued from scratch.
+Declined (2026-09-21; reaffirmed 2026-12-10 on #217). Two reasons, both visible in the proposed PR. It is a default behaviour change with no switch, so a reader who picked a theme would have it overridden by the OS, and the automatic switch writes its choice into the saved theme, so a chosen theme is lost and does not come back. An explicit Auto mode with separate default light and dark theme preferences avoids silent overrides, but adds a preference surface for something the theme menu already handles in one click, and it is the reader who knows whether a document wants light or dark paper. Recorded here so the same request does not have to be re-argued from scratch.
+
+### Sidebar search / filter box
+
+**Source:** [#217](https://github.com/marswaveai/ColaMD/issues/217)
+
+Declined (2026-12-10). A persistent search box inside the 220px sidebar adds permanent chrome to a panel whose job is quiet same-directory browsing and a one-glance outline, conflicting with the product's restraint principle.
 
 ### Cross-directory file tree in the panel
 
@@ -553,8 +559,14 @@ Two- and three-page reading layouts for ultrawide displays were declined. ColaMD
 
 Worth doing, but it is not a flag. The PDF is printed from the editor's own DOM, whose headings are `div.cm-md-atxheadingN` lines rather than real `h1`–`h6` elements, and Chromium builds the outline from real heading elements only. Measured on 2026-11-07 with Electron 44: turning on `generateDocumentOutline` produced no bookmarks at all, not even for a test page that was nothing but `<h1>` (read back with `pypdf`: 0 items). So the work is an export pipeline that first converts the document to the semantic HTML we already produce for HTML export (`documentHTMLFrom`, which emits real `h` tags), then prints that. That is its own piece of work, not a release-day patch.
 
-### Collapsible outline sections
+### Collapsible outline sections / max heading depth
 
-**Source:** [#190](https://github.com/marswaveai/ColaMD/issues/190)
+**Source:** [#190](https://github.com/marswaveai/ColaMD/issues/190), [#217](https://github.com/marswaveai/ColaMD/issues/217)
 
-The outline currently renders the whole document tree, so long documents mean scrolling the panel. Folding needs per-heading state that survives edits (headings move, text is inserted above them), which is the same problem tabs solved with an explicit model. Doable, but it adds state to a panel whose job is one glance, so it waits for a version with room for it.
+The outline currently renders the whole document tree, so long documents mean scrolling the panel. Folding needs per-heading state that survives edits (headings move, text is inserted above them), which is the same problem tabs solved with an explicit model. #217 suggested a lighter alternative: capping the maximum heading depth shown in the outline (for example H1 to H2 or H1 to H3), plus a shortcut to switch between the Files and Outline tabs. Doable, but it adds state or preferences to a panel whose job is one glance, so it waits for a version with room for it.
+
+### Toggle hidden directories and files in the sidebar
+
+**Source:** [#217](https://github.com/marswaveai/ColaMD/issues/217) (comment)
+
+Worth doing. Currently `listDirectoryChildren` skips dot-directories (`.claude`, `.agents`, etc.), which hides Markdown files created by AI agent skills and tools. If implemented, keep it zero-chrome: a shortcut toggle (matching macOS Finder's `⌘⇧.`) with no extra button in the sidebar.
