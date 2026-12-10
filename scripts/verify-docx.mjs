@@ -11,9 +11,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 
-const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const APP = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const WORK = join(homedir(), 'Library', 'Caches', 'colamd-verify', 'docx')
 rmSync(WORK, { recursive: true, force: true })
 mkdirSync(WORK, { recursive: true })

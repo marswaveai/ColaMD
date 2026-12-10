@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { assertBuildFresh } from './build-freshness.mjs'
 import { stopVerifyApp, verifyWorkdir } from './verify-workdir.mjs'
 
-const APP = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const APP = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 let WORK
 let EVIDENCE
 
