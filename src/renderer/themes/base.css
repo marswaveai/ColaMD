@@ -621,8 +621,8 @@ body.panel-motion-ready #editor-region {
      shell is one weight, and --border-color stays for things INSIDE a surface
      (cards, modals, tables), where a quieter line would read as an accident. */
   border-left: 1px solid var(--shell-line);
-  overflow-y: auto;
-  padding: 10px 8px;
+  overflow: hidden;
+  padding: 10px 0 0;
   opacity: 0;
   pointer-events: none;
   transform: translateX(100%);
@@ -742,10 +742,11 @@ body.panel-resizing {
 }
 
 .file-panel-tabs {
+  flex: none;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0;
-  margin: 0 0 8px;
+  margin: 0 8px 8px;
   padding: 2px;
   /* One rectangle, not two: the tray carries a surface and nothing else, so the
      active chip can wear the tabs' exact recipe — paper plus the same 1px
@@ -791,6 +792,10 @@ body.panel-resizing {
 
 #file-list,
 #outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 10px;
   list-style: none;
   display: flex;
   flex-direction: column;

@@ -1277,18 +1277,19 @@ function applyOutlineActive(): void {
   if (active) revealOutlineEntry(active)
 }
 
-// Manual reveal of the active entry inside the panel. scrollIntoView() must
-// not be used here: it would also interrupt the smooth scroll of the content
-// pane started by an outline click, so only the panel's own scroller moves.
+// Manual reveal of the active entry inside the outline list. scrollIntoView()
+// must not be used here: it would also interrupt the smooth scroll of the
+// content pane started by an outline click, so only the list's own scroller
+// moves.
 function revealOutlineEntry(button: HTMLButtonElement): void {
-  const panel = filePanelEl()
-  const panelTop = panel.getBoundingClientRect().top
-  const top = button.getBoundingClientRect().top - panelTop + panel.scrollTop
+  const list = outlineListEl()
+  const listTop = list.getBoundingClientRect().top
+  const top = button.getBoundingClientRect().top - listTop + list.scrollTop
   const bottom = top + button.offsetHeight
-  if (top < panel.scrollTop) {
-    panel.scrollTop = top
-  } else if (bottom > panel.scrollTop + panel.clientHeight) {
-    panel.scrollTop = bottom - panel.clientHeight
+  if (top < list.scrollTop) {
+    list.scrollTop = top
+  } else if (bottom > list.scrollTop + list.clientHeight) {
+    list.scrollTop = bottom - list.clientHeight
   }
 }
 
