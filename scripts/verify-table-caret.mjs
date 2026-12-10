@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { assertBuildFresh } from './build-freshness.mjs'
-import { stopVerifyApp } from './verify-workdir.mjs'
+import { stopVerifyApp, waitForDebugPort } from './verify-workdir.mjs'
 
 assertBuildFresh()
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -17,11 +17,10 @@ const file = join(directory, 'caret.md')
 writeFileSync(file, '光标验证\n')
 const launcher = join(directory, 'launch.cjs')
 writeFileSync(launcher, `require(${JSON.stringify(join(root, 'scripts/offscreen-window.cjs'))})`)
-const port = 10100 + Math.floor(Math.random() * 200)
 const electron = createRequire(import.meta.url)('electron')
 const environment = { ...process.env }
 delete environment.ELECTRON_RUN_AS_NODE
-const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, `--remote-debugging-port=${port}`], { cwd: root, env: environment, stdio: 'ignore' })
+const child = spawn(electron, [launcher, file, `--user-data-dir=${directory}/profile`, '--remote-debugging-port=0'], { cwd: root, env: environment, stdio: 'ignore' })
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 let socket, sequence = 0, passed = 0
 const failures = [], runtimeErrors = [], pending = new Map()
@@ -30,6 +29,7 @@ const check = (name, valid, detail) => {
   else { failures.push({ name, detail }); console.log(`FAIL ${name} ${JSON.stringify(detail)}`) }
 }
 try {
+  const port = await waitForDebugPort(join(directory, 'profile'), child)
   let page
   for (let attempt = 0; attempt < 150 && !page; attempt++) {
     try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(target => target.type === 'page') } catch {}
@@ -90,8 +90,33 @@ try {
   }
   await evaluate(`window.box=rect=>rect&&({left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom});window.visibleCaret=()=>{const input=document.activeElement;if(input.matches?.('.cm-md-table-input')){const rect=input.getBoundingClientRect(),align=getComputedStyle(input).textAlign,left=align==='center'?(rect.left+rect.right)/2:align==='right'?rect.right:rect.left;return {left,right:left,top:rect.top,bottom:rect.bottom}}const cursor=v.dom.querySelector('.cm-cursor');return cursor&&box(cursor.getBoundingClientRect())}`)
   const state = () => evaluate(`(()=>{const range=v.state.selection.main,caret=box(v.coordsAtPos(range.head,range.assoc||1));return {doc:v.state.doc.toString(),selection:v.state.selection.toJSON(),head:range.head,assoc:range.assoc,caret,scroll:v.scrollDOM.scrollTop}})()`)
-  const geometry = (row, column) => evaluate(`(()=>{const cell=v.contentDOM.querySelector('[data-table-row="${row}"] [data-column="${column}"]'),rect=cell.getBoundingClientRect(),style=getComputedStyle(cell),range=v.state.selection.main,caret=visibleCaret();let from=v.posAtDOM(cell,0),to=v.posAtDOM(cell,cell.childNodes.length),source=v.state.doc.sliceString(from,to);if(source.startsWith('|'))from++;if(source.endsWith('|'))to--;while(from<to&&/[ \\t]/.test(v.state.doc.sliceString(from,from+1)))from++;while(to>from&&/[ \\t]/.test(v.state.doc.sliceString(to-1,to)))to--;return {head:range.head,source:{from,to},caret,sourceCaret:box(v.coordsAtPos(range.head,range.assoc||1)),cell:{left:rect.left+parseFloat(style.paddingLeft),right:rect.right-parseFloat(style.paddingRight),top:rect.top,bottom:rect.bottom},html:cell.innerHTML}})()`)
+  const geometry = (row, column) => evaluate(`(() => {
+    const range = v.state.selection.main
+    // coordsAtPos 会完成 CodeMirror 待处理的测量与绘制，再独立读取实际光标。
+    const sourceCaret = box(v.coordsAtPos(range.head, range.assoc || 1))
+    const caret = visibleCaret()
+    const cell = v.contentDOM.querySelector('[data-table-row="${row}"] [data-column="${column}"]')
+    const rect = cell.getBoundingClientRect(), style = getComputedStyle(cell)
+    let from = v.posAtDOM(cell, 0), to = v.posAtDOM(cell, cell.childNodes.length)
+    const source = v.state.doc.sliceString(from, to)
+    if (source.startsWith('|')) from++
+    if (source.endsWith('|')) to--
+    while (from < to && /[ \\t]/.test(v.state.doc.sliceString(from, from + 1))) from++
+    while (to > from && /[ \\t]/.test(v.state.doc.sliceString(to - 1, to))) to--
+    return {
+      head: range.head, source: { from, to }, caret, sourceCaret, html: cell.innerHTML,
+      cell: { left: rect.left + parseFloat(style.paddingLeft), right: rect.right - parseFloat(style.paddingRight), top: rect.top, bottom: rect.bottom },
+    }
+  })()`)
+  // 格内换行等编辑会重建表格部件，新单元格要等下一次更新才挂进页面。
+  const waitCell = async (row, column) => {
+    for (let n = 0; n < 60; n++) {
+      if (await evaluate(`!!v.contentDOM.querySelector('[data-table-row="${row}"] [data-column="${column}"]')`)) return
+      await pause(50)
+    }
+  }
   const inside = async (name, row, column) => {
+    await waitCell(row, column)
     const result = await geometry(row, column), { caret, cell } = result
     check(name, caret && caret.left >= cell.left - 2 && caret.left <= cell.right + 2 && caret.top >= cell.top - 1 && caret.bottom <= cell.bottom + 1, result)
     check(`${name} 源码在同格`, result.head >= result.source.from && result.head <= result.source.to, result)

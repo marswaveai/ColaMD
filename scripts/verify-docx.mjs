@@ -9,15 +9,13 @@
 // 用法: npm run verify:docx
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { verifyWorkdir } from './verify-workdir.mjs'
 
 const APP = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
-const WORK = join(homedir(), 'Library', 'Caches', 'colamd-verify', 'docx')
-rmSync(WORK, { recursive: true, force: true })
-mkdirSync(WORK, { recursive: true })
+const { dir: WORK } = verifyWorkdir('docx')
 
 let passed = 0
 let failed = 0

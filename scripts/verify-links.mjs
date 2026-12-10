@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Run after npm run build. --unit skips the isolated Electron window.
 // The harness uses its own home/userData and never opens the user's documents.
+import { waitForDebugPort } from './verify-workdir.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -153,7 +154,6 @@ async function runtimeChecks() {
   writeFileSync(lineFile, lineText); writeFileSync(largeFile, largeText)
   const before = new Map([source, target, childFile, lineFile, largeFile].map(file => [file, { bytes: readFileSync(file), mtime: statSync(file).mtimeMs }]))
   const events = join(WORK, 'events.jsonl'), harness = join(WORK, 'main.cjs')
-  const port = 18000 + Math.floor(Math.random() * 2000)
   // Stub only OS browser launching/error dialogs; real IPC, file IO and tab UI run.
   writeFileSync(harness, `const { app, shell, dialog } = require('electron');
     const fs = require('fs');
@@ -163,11 +163,11 @@ async function runtimeChecks() {
     process.argv = [process.execPath, ${JSON.stringify(ROOT)}, ${JSON.stringify(source)}];
     require(${JSON.stringify(join(ROOT, 'scripts/offscreen-window.cjs'))});`)
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
-  const proc = spawn(require('electron'), [harness, `--remote-debugging-port=${port}`], { cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawn(require('electron'), [harness, '--remote-debugging-port=0'], { cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''; proc.stdout.on('data', x => { output += x }); proc.stderr.on('data', x => { output += x })
   let client
   try {
-    client = await connect(port)
+    client = await connect(await waitForDebugPort(profile, proc))
     const { send, evaluate } = client
     await send('Emulation.setFocusEmulationEnabled', { enabled: true })
     const wait = async (expression, label) => {

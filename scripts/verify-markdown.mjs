@@ -27,19 +27,20 @@
 // 用法: node scripts/verify-markdown.mjs [--report]     （等价于 npm run verify:markdown）
 //
 // 实现说明：harness 直接消费应用的 TS 源码（src/renderer/editor/core.ts），用 esbuild 把
-// 它连同 DOM stub 打成一个 CJS 再交给 node 跑，产物落在 node_modules/.cache/。DOM stub
+// 它连同 DOM stub 打成一个 CJS 再交给 node 跑，产物放在本轮隔离目录。DOM stub
 // 内联在脚本里，验证脚本因此能长期独立跑，不依赖任何临时文件。
 import { build } from 'esbuild'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { verifyWorkdir } from './verify-workdir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
 const REPORT_ONLY = process.argv.includes('--report')
 
-const CACHE = join(ROOT, 'node_modules', '.cache')
+const { dir: CACHE } = verifyWorkdir('markdown')
 const STUB_FILE = join(CACHE, 'verify-markdown-stub.ts')
 const ENTRY_FILE = join(CACHE, 'verify-markdown-entry.ts')
 const BUNDLE_FILE = join(CACHE, 'verify-markdown-bundle.cjs')
@@ -403,7 +404,6 @@ void main()
 
 // ─── 主流程 ─────────────────────────────────────────────────────────────────
 
-mkdirSync(CACHE, { recursive: true })
 writeFileSync(STUB_FILE, DOM_STUB)
 writeFileSync(ENTRY_FILE, HARNESS_ENTRY)
 writeFileSync(CASES_FILE, JSON.stringify(CASES.map(([name, input]) => ({ name, input })), null, 2))
@@ -411,6 +411,7 @@ writeFileSync(CASES_FILE, JSON.stringify(CASES.map(([name, input]) => ({ name, i
 try {
   await build({
     entryPoints: [ENTRY_FILE],
+    nodePaths: [join(ROOT, 'node_modules')],
     outfile: BUNDLE_FILE,
     bundle: true,
     platform: 'node',
