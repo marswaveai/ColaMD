@@ -14,7 +14,10 @@ import { getEditorView } from './editor'
 import { setSearchHighlight } from './search-highlight'
 import { sourcePositionTop } from './source-line'
 import { getUiLanguage, type UiLanguage } from '../ui-language'
-import { findTextMatches, replaceTextMatches } from './table-editing'
+import { findTextMatches, replaceTextMatches, type TextMatch } from './table-editing'
+
+const matchMark = Decoration.mark({ class: 'search-match' })
+const currentMark = Decoration.mark({ class: 'search-match-current' })
 
 export class SearchPanel {
   private container: HTMLDivElement
@@ -27,8 +30,9 @@ export class SearchPanel {
   private prevButton: HTMLButtonElement
   private nextButton: HTMLButtonElement
   private closeButton: HTMLButtonElement
-  private matches: { from: number; to: number }[] = []
+  private matches: TextMatch[] = []
   private currentIndex = -1
+  private highlights?: { matches: TextMatch[]; base: DecorationSet }
   private visible = false
 
   constructor() {
@@ -260,18 +264,27 @@ export class SearchPanel {
    * CM6 这条路会先把目标行纳入视口再滚，因此不受渲染范围限制。
    */
   private highlight(view: NonNullable<ReturnType<typeof getEditorView>>, scroll = false): void {
-    const builder = new RangeSetBuilder<Decoration>()
-    this.matches.forEach((match, index) => {
-      const className = index === this.currentIndex ? 'search-match-current' : 'search-match'
-      builder.add(match.from, match.to, Decoration.mark({ class: className }))
-    })
-    const effects: StateEffect<unknown>[] = [setSearchHighlight.of(builder.finish())]
+    // 同一批匹配只建一次底色。每次从不可变的底色集合替换当前项，
+    // 旧的当前项自然还原，首尾循环也不需要重建中间的所有区间。
+    if (this.highlights?.matches !== this.matches) {
+      const builder = new RangeSetBuilder<Decoration>()
+      for (const match of this.matches) builder.add(match.from, match.to, matchMark)
+      this.highlights = { matches: this.matches, base: builder.finish() }
+    }
+    const { base } = this.highlights
     const current = this.matches[this.currentIndex]
+    const decorations = current ? base.update({
+      filterFrom: current.from, filterTo: current.to,
+      filter: from => from !== current.from,
+      add: [currentMark.range(current.from, current.to)],
+    }) : base
+    const effects: StateEffect<unknown>[] = [setSearchHighlight.of(decorations)]
     if (scroll && current) effects.push(EditorView.scrollIntoView(current.from, { y: 'center' }))
     view.dispatch({ effects })
   }
 
   private clearDecorations(): void {
+    this.highlights = undefined
     const view = getEditorView()
     if (!view) return
     view.dispatch({ effects: setSearchHighlight.of(Decoration.none) })

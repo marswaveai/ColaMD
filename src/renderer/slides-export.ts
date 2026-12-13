@@ -12,7 +12,7 @@
 // 的底色一起带走。
 
 import { PAGE_CLASS_PREFIX, PAGE_START_CLASS } from './editor/live-preview'
-import { deckPages } from './slideshow'
+import { deckBounds } from './slideshow'
 import { renderWholeDocument, restoreViewport } from './print-layout'
 
 /** 16:9, the shape a projector expects and the shape the deck fills. */
@@ -50,11 +50,6 @@ function documentRoot(): HTMLElement | null {
 
 function scroller(): HTMLElement | null {
   return document.querySelector('#editor .cm-scroller') as HTMLElement | null
-}
-
-function pageOfLine(line: Element): number | null {
-  const match = new RegExp(`(?:^|\\s)${PAGE_CLASS_PREFIX}(\\d+)(?:\\s|$)`).exec(line.className ?? '')
-  return match ? Number(match[1]) : null
 }
 
 function layoutRules(background: string): string {
@@ -117,28 +112,27 @@ export async function enterPrintLayout(): Promise<SlidesSheet | false> {
   // 不等这一步，长文档只有视口里那几页，后面的页根本不在 DOM 里（2026-09-26 报的）。
   await renderWholeDocument()
 
-  const deck = deckPages()
-  if (deck.length === 0) {
+  const deck = deckBounds(root)
+  if (deck.size === 0) {
     exitPrintLayout()
     return false
   }
 
   const rules: string[] = []
-  deck.forEach((page, order) => {
-    const first = root.querySelector(`.${PAGE_CLASS_PREFIX}${page}.${PAGE_START_CLASS}`) as HTMLElement | null
-    const lines = Array.from(root.children).filter(
-      (line) => pageOfLine(line) === page && !line.classList.contains('cm-md-hr'),
-    ) as HTMLElement[]
-    const last = lines[lines.length - 1]
-    if (!first || !last) return
+  // 分隔线后的空行可能被段落装饰折叠，页首类随之消失。按实际绘制的首尾行测量。
+  let order = 0
+  deck.forEach(({ first, last }, page) => {
     // The first line is measured without its own margin (a border box has none),
     // yet that margin is on the page as well.
     const ownMargin = parseFloat(getComputedStyle(first).marginTop)
     const owned = last.getBoundingClientRect().bottom - first.getBoundingClientRect().top
     const used = owned + (Number.isFinite(ownMargin) ? ownMargin : 0)
     const above = Math.max(0, Math.floor((PAGE_HEIGHT_PX - SAFETY_PX - used) / 2))
-    const target = `.cm-content > .${PAGE_CLASS_PREFIX}${page}.${PAGE_START_CLASS}`
-    if (order > 0) rules.push(`body.${PRINT_CLASS} #editor ${target} { break-before: page; }`)
+    const pageClass = `.${PAGE_CLASS_PREFIX}${page}`
+    const target = first.classList.contains(PAGE_START_CLASS)
+      ? `.cm-content > ${pageClass}.${PAGE_START_CLASS}`
+      : `.cm-content > ${pageClass}:nth-child(1 of ${pageClass}:not(.cm-md-hr))`
+    if (order++ > 0) rules.push(`body.${PRINT_CLASS} #editor ${target} { break-before: page; }`)
     if (above > 0) {
       rules.push(`body.${PRINT_CLASS} #editor ${target}::before { content: ''; display: block; height: ${above}px; }`)
     }

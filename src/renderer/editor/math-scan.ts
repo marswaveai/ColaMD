@@ -36,15 +36,18 @@ const isDigit = (ch: string | undefined): boolean => ch !== undefined && /[0-9�
  */
 function mask(text: string, excluded: Excluded[]): string {
   if (excluded.length === 0) return text
-  const chars = text.split('')
-  for (const { from, to } of excluded) {
-    const start = Math.max(0, from)
-    const end = Math.min(chars.length, to)
-    for (let i = start; i < end; i++) {
-      if (chars[i] !== '\n') chars[i] = ' '
-    }
+  // 只替换排除片段，避免把整篇中文文档拆成单字符数组。表格与代码区可能相互包含。
+  const parts: string[] = []
+  let copied = 0
+  for (const { from, to } of [...excluded].sort((a, b) => a.from - b.from)) {
+    const start = Math.max(copied, from)
+    const end = Math.min(text.length, to)
+    if (end <= start) continue
+    parts.push(text.slice(copied, start), text.slice(start, end).replace(/[^\n]+/g, run => ' '.repeat(run.length)))
+    copied = end
   }
-  return chars.join('')
+  parts.push(text.slice(copied))
+  return parts.join('')
 }
 
 /** 从 from 起找下一个未被反斜杠转义的出现位置，找不到返回 -1。 */
@@ -59,11 +62,6 @@ function findUnescaped(src: string, needle: string, from: number): number {
     i++
   }
   return -1
-}
-
-const lineEndAt = (src: string, pos: number): number => {
-  const nl = src.indexOf('\n', pos)
-  return nl === -1 ? src.length : nl
 }
 
 /**
@@ -122,26 +120,15 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
       continue
     }
 
-    const lineEnd = lineEndAt(src, i)
+    // 第一个 $ 若被转义或不满足闭合条件，后续闭合候选的正文必然含 $，
+    // 也会被原有的歧义规则拒绝。无需为每个价格重扫整行。
     let close = -1
-    let j = i + 1
-    while (j < lineEnd) {
-      if (src[j] === '\\') {
-        j += 2
-        continue
-      }
-      if (src[j] === '$') {
-        // 结尾的 `$` 前面必须紧邻非空白，后面不能是数字
-        const okPrev = !isSpace(src[j - 1])
-        const okNext = !isDigit(src[j + 1])
-        // 区间里若还夹着未转义的 `$`，说明配对不可靠，放弃这一次开头
-        const ambiguous = src.slice(i + 1, j).includes('$')
-        if (okPrev && okNext && !ambiguous) {
-          close = j
-          break
-        }
-      }
-      j++
+    for (let j = i + 1; j < len && src[j] !== '\n'; j++) {
+      if (src[j] !== '$') continue
+      let slashes = 0
+      while (src[j - 1 - slashes] === '\\') slashes++
+      if (slashes % 2 === 0 && !isSpace(src[j - 1]) && !isDigit(src[j + 1])) close = j
+      break
     }
 
     if (close === -1) {

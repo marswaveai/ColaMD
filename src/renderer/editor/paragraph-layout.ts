@@ -118,12 +118,29 @@ function hasBlockWrapper(state: EditorState, pos: number): boolean {
   })
 }
 
+// 各数组按源码位置排列。找第一个终点 >= pos 的区间，调用方决定端点是否包含。
+function firstEndingAtOrAfter(ranges: readonly { to: number }[], pos: number): number {
+  let lo = 0, hi = ranges.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ranges[mid].to < pos) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+function overlapsMath(math: Protection['math'], node: SyntaxNode): boolean {
+  const range = math[firstEndingAtOrAfter(math, node.from + 1)]
+  return !!range && range.from < node.to
+}
+
 interface LayoutOptions {
   nodes?: SyntaxNode[]
   previous?: Block | null
   tail?: boolean
   protection?: Protection
   empty?: boolean
+  leading?: boolean
 }
 
 function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
@@ -152,7 +169,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
   const children = nodes ?? topBlocks(state)
   for (const node of children) {
     // 属性区不参与正文排版；块公式可能横跨多个 Paragraph 节点，不能拆它内部的空行。
-    if ((front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
+    if ((front && node.from < front.to) || overlapsMath(math, node)
       || node.name === 'LinkReference') {
       previous = null
       continue
@@ -160,7 +177,7 @@ function buildLayout(state: EditorState, options: LayoutOptions = {}): Layout {
     const block = layoutBlock(state, node)
     const first = state.doc.lineAt(block.from)
     blocks.push(block)
-    if (!previous && !front && /^[ \t\n]*$/.test(state.doc.sliceString(0, block.from))) {
+    if (!previous && !front && (options.leading ?? true) && /^[ \t\n]*$/.test(state.doc.sliceString(0, block.from))) {
       separator(1, first.number)
     }
     let connected = false
@@ -288,7 +305,13 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
   const nodes = topBlocks(state)
   const protectedRanges = protection(state, nodes, value, changes)
   const { front, math } = protectedRanges
+  // 首个改动之前的不可变布局不需要逐项映射。恰好接触边界的块仍走原映射。
+  let firstChange = state.doc.length
+  changes?.iterChangedRanges(from => { firstChange = Math.min(firstChange, from) })
   const mappedParts = value?.parts.map((part, index) => {
+    if (part.to < firstChange && (part.layout.blocks[0]?.to ?? part.to) < firstChange) {
+      return { part, original: part.layout, touched: false }
+    }
     const mapped = changes && !changes.empty ? {
       ...part, from: changes.mapPos(part.from, -1), to: changes.mapPos(part.to, 1),
       previous: part.previous ? { ...part.previous, from: changes.mapPos(part.previous.from, -1),
@@ -312,7 +335,7 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
     const layout = part && !found.touched && part.skipped === skipped && part.wrapped === wrapped && part.leading === (parts.length === 0) && sameBlock(part.previous, previous)
       && sameBlock(part.layout.blocks[0] ?? null, nodes.length && !skipped ? layoutBlock(state, nodes[0]) : null)
       && !!value?.protection.front === !!front
-      ? part.layout : buildLayout(state, { nodes, previous, tail: name === '', protection: protectedRanges, empty: !hasBlocks })
+      ? part.layout : buildLayout(state, { nodes, previous, tail: name === '', protection: protectedRanges, empty: !hasBlocks, leading: parts.length === 0 })
     if (layout === part?.layout) retained.add(layout)
     else rebuilt.push(layout)
     parts.push({ from, to, name, previous, skipped, wrapped, leading: parts.length === 0, layout })
@@ -321,7 +344,7 @@ function updateLayout(state: EditorState, value?: IncrementalLayout, changes?: C
   }
   // 只比较顶层块边界；行内语法变化不影响段距，后台解析新增的块照常进入这里。
   for (const node of nodes) {
-    const skipped = !!(front && node.from < front.to) || math.some(range => node.from < range.to && node.to > range.from)
+    const skipped = !!(front && node.from < front.to) || overlapsMath(math, node)
       || node.name === 'LinkReference'
     add(node.from, node.to, node.name, [node], skipped)
   }
@@ -372,7 +395,10 @@ const paragraphLayoutField = StateField.define<IncrementalLayout>({
  * 其他模块要越过块间分隔时按它取两端，不自己数空行：几个空行算分隔、几个起算空段只在这里定。
  */
 export function hiddenRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
-  return state.field(paragraphLayoutField, false)?.cursorRanges.find(range => pos > range.from && pos < range.to) ?? null
+  const ranges = state.field(paragraphLayoutField, false)?.cursorRanges
+  if (!ranges) return null
+  const range = ranges[firstEndingAtOrAfter(ranges, pos + 1)]
+  return range && pos > range.from ? range : null
 }
 
 // atomicRanges 管方向键；这里只修正直接交互产生的单光标落点。
@@ -383,17 +409,17 @@ const visibleSelection = EditorState.transactionFilter.of(tr => {
   if (!(event === 'select' || event === 'select.pointer' || event === 'input.type'
     || event === 'input.paste' || event === 'input.drop' || tr.isUserEvent('delete'))
     || tr.startState.selection.ranges.length !== 1 || tr.newSelection.ranges.length !== 1) return tr
-  const { cursorRanges, gaps } = tr.state.field(paragraphLayoutField)
+  const { gaps } = tr.state.field(paragraphLayoutField)
   let changed = false
   const ranges = tr.newSelection.ranges.map(range => {
     if (!range.empty) return range
-    const gap = cursorRanges.find(item => range.head > item.from && range.head < item.to)
+    const gap = hiddenRangeAt(tr.state, range.head)
     if (!gap) return range
     changed = true
     if (!tr.docChanged) {
       // 分隔画在上一段的行尾，End、点击行尾右侧都会落进来；按落点所在的视觉行取边界，
       // 不按移动方向猜，否则 End 会把光标送到下一段。隐藏的 # 则属于标题那一行。
-      const sameLine = gaps.some(item => range.head > item.from && range.head <= item.to)
+      const sameLine = gaps[firstEndingAtOrAfter(gaps, range.head)]?.from < range.head
       return EditorSelection.cursor(sameLine ? gap.from : gap.to, sameLine ? -1 : 1)
     }
     const previous = tr.changes.mapPos(tr.startState.selection.main.head)
@@ -418,12 +444,13 @@ function emptyListLine(state: EditorState, pos: number): boolean {
 function prosePosition(state: EditorState, pos: number): boolean {
   const { blocks, protected: protectedRanges } = state.field(paragraphLayoutField)
   if (protectedRanges.some(range => pos >= range.from && pos < range.to)) return false
-  const block = blocks.find(item => pos >= item.from && pos <= item.to)
-  if (block) return block.prose && !emptyListLine(state, pos)
+  const index = firstEndingAtOrAfter(blocks, pos)
+  const block = blocks[index]
+  if (block && pos >= block.from) return block.prose && !emptyListLine(state, pos)
   if (state.doc.lineAt(pos).text.trim() !== '') return false
   // 空行只有在普通正文之间或文末才接管；代码块、列表、引用里的 Enter 沿用已有行为。
-  const before = blocks.findLast(item => item.to < pos)
-  const after = blocks.find(item => item.from > pos)
+  const before = blocks[index - 1]
+  const after = block
   return (!before || before.prose) && (!after || after.prose)
     && (!before || /^[\s]*$/.test(state.doc.sliceString(before.to, pos)))
     && (!after || /^[\s]*$/.test(state.doc.sliceString(pos, after.from)))
@@ -463,9 +490,9 @@ function joinHeadingForward(view: EditorView): boolean {
   const range = state.selection.main
   if (view.composing || state.readOnly || !range.empty || state.selection.ranges.length !== 1) return false
   const { blocks, gaps } = state.field(paragraphLayoutField)
-  const previous = blocks.findIndex(block => block.to === range.head)
+  const previous = firstEndingAtOrAfter(blocks, range.head)
   const next = blocks[previous + 1]
-  if (previous < 0 || !blocks[previous].prose || !next?.heading || next.contentFrom === next.from) return false
+  if (blocks[previous]?.to !== range.head || !blocks[previous].prose || !next?.heading || next.contentFrom === next.from) return false
   const adjacent = state.doc.sliceString(range.head, next.from) === '\n'
     || gaps.some(gap => gap.from === range.head && gap.right === next.from)
   if (!adjacent) return false
@@ -522,8 +549,9 @@ function moveLine(view: EditorView, forward: boolean): boolean {
 const lineEndClick = EditorView.mouseSelectionStyle.of((view, event) => {
   if (event.button !== 0 || event.detail !== 1 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return null
   const start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false)
-  const gap = view.state.field(paragraphLayoutField).gaps.find(item => start.pos > item.from && start.pos <= item.to)
-  if (!gap) return null
+  const gaps = view.state.field(paragraphLayoutField).gaps
+  const gap = gaps[firstEndingAtOrAfter(gaps, start.pos)]
+  if (!gap || start.pos <= gap.from) return null
   let { from, to } = gap
   return {
     update(update) {

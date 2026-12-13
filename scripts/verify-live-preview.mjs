@@ -186,5 +186,27 @@ check('图片地址：钩子结果画到屏幕上，源码字节不变', () => {
     setImageUrlResolver(null)
   }
 })
+check('价格、转义美元、全角数字与同一行后续合法公式', () => {
+  const { scanMath } = load(resolve(root, 'src/renderer/editor/math-scan.ts'))
+  const prices = '$19.95 '.repeat(3000)
+  const text = prices + '$a\\$b$ 和 $x$３ 与 $ok$，$y\\\\$'
+  assert.deepEqual(scanMath(text).map(range => range.code), ['ok', 'y\\\\'])
+  const source = '😀$x$\n$y$\n$z$'
+  assert.deepEqual(scanMath(source, [{ from: 6, to: 9 }, { from: 1, to: 7 }]),
+    [{ from: 10, to: 13, code: 'z', block: true }])
+})
+
+check('字数统计跨子树合并段落，改动和撤销复用旧文档', () => {
+  const { documentStats } = load(resolve(root, 'src/renderer/editor/statistics.ts'))
+  const old = EditorState.create({ doc: "中\n\nalpha-beta 12.5\n \n😀\n".repeat(200) })
+  const original = documentStats(old.doc)
+  assert.deepEqual([original.characters, original.tokens, original.paragraphs], [3400, 600, 401])
+  for (let i = 0; i < old.doc.length; i += 61) {
+    const doc = old.update({ changes: { from: i, to: Math.min(i + 3, old.doc.length), insert: '一\n\nTwo' } }).state.doc
+    assert.deepEqual(documentStats(doc), documentStats(doc.toString()))
+  }
+  assert.equal(documentStats(old.doc), original)
+})
+
 console.log(`装饰层专项：${passed} 通过，${failed} 失败`)
 if (failed) throw new Error('装饰层专项失败')

@@ -61,6 +61,7 @@ export const unescapeTablePipes = (text: string): string => text.replace(/\\\|/g
 
 /** 只有代码外且未转义的竖线才是分格符。偏移相对原文，绝不改写待解析文本。 */
 export function tablePipes(text: string, start = 0): number[] {
+  if (!text.includes('|', start)) return []
   const spans = text.includes('`') ? tableCodeSpans(text.slice(start)) : []
   const pipes: number[] = []
   let span = 0

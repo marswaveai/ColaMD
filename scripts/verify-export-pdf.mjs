@@ -25,6 +25,10 @@ for (const tool of ['pdfinfo', 'pdftotext', 'pdftoppm']) execFileSync(tool, ['-v
 
 /** 三百行正文：屏幕上一屏只装得下二十来行，所以「只有视口」和「整篇」的页数差得很远。 */
 const ROWS = 300
+const SLIDES = 400
+const slideTitle = index => 'SLIDE' + String(index).padStart(4, '0')
+const slideFixture = () => Array.from({ length: SLIDES }, (_, i) =>
+  '# ' + slideTitle(i) + '\n\n' + 'paragraph **bold** here\n'.repeat(5)).join('\n---\n\n')
 /** 一屏内容最多两页；整篇 300 行按 A4 排下来不会少于这个数。 */
 const MIN_PAGES = 5
 // Chromium 的 A4 纸张会量化到内部单位，不能拿理想的 297mm 当作精确像素边界。
@@ -113,7 +117,13 @@ function inspectPDF(file, testCase) {
   const problems = []
   if (pages.length !== count) problems.push(`文本页数 ${pages.length} 与 pdfinfo ${count} 不同`)
   pages.forEach((page, index) => { if (!page.trim()) problems.push(`第 ${index + 1} 页无正文`) })
-  if (testCase.name === 'long') {
+  if (testCase.name === 'slides') {
+    if (count !== SLIDES) problems.push(`幻灯片应为 ${SLIDES} 页，实际 ${count} 页`)
+    pages.forEach((page, index) => {
+      if (!page.includes(slideTitle(index)) || page.match(/SLIDE\d{4}/g)?.length !== 1 ||
+          page.match(/paragraph/g)?.length !== 5) problems.push(`第 ${index + 1} 张幻灯片内容错位`)
+    })
+  } else if (testCase.name === 'long') {
     if (count < MIN_PAGES) problems.push(`长文只有 ${count} 页`)
     if (text.split(TAIL).length - 1 !== 1 || !pages.at(-1)?.includes(TAIL)) problems.push('唯一尾标记必须恰好出现一次且在最后一页')
     for (let row = 1; row <= ROWS; row++) {
@@ -132,7 +142,8 @@ async function runCase(testCase) {
   mkdirSync(WORK, { recursive: true })
   const source = join(EVIDENCE, `${testCase.name}.md`)
   const out = join(EVIDENCE, `${testCase.name}.pdf`)
-  writeFileSync(source, fixture(), 'utf8')
+  const slides = testCase.name === 'slides'
+  writeFileSync(source, slides ? slideFixture() : fixture(), 'utf8')
 
   const log = openSync(join(EVIDENCE, `${testCase.name}-electron.log`), 'a')
   const profile = join(udd, testCase.name)
@@ -178,7 +189,7 @@ async function runCase(testCase) {
       await evaluate(renderer, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     }
 
-    if (testCase.name !== 'long') {
+    if (!slides && testCase.name !== 'long') {
       await evaluate(main, `(() => {
         const { BrowserWindow } = require('electron')
         const wc = BrowserWindow.getAllWindows()[0].webContents
@@ -203,6 +214,24 @@ async function runCase(testCase) {
           return original(options)
         }
       })()`)
+    }
+    if (slides) {
+      // 幻灯片只有菜单入口。用真实菜单触发，等打印流程退出再读落盘的 PDF。
+      await evaluate(main, `(() => {
+        const { Menu } = require('electron')
+        const item = Menu.getApplicationMenu().items.flatMap(menu => menu.submenu?.items ?? [])
+          .find(item => /Export Slides PDF|导出幻灯片 PDF/.test(item.label))
+        if (!item) throw new Error('没有幻灯片导出菜单')
+        item.click()
+      })()`)
+      for (let i = 0; i < 480; i++) {
+        if (existsSync(out) && !(await evaluate(renderer, "document.body.classList.contains('slides-printing')"))) break
+        await sleep(250)
+      }
+      renderer.close()
+      main.close()
+      inspectPDF(out, testCase)
+      return
     }
     // 菜单调用的同一个 IPC API；等 Promise 完成，避免文件刚创建还没写完就读它。
     await evaluate(renderer, `(() => {
@@ -232,6 +261,7 @@ console.log(`证据目录 ${EVIDENCE}`)
 let failures = 0
 for (const testCase of [
   { name: 'long' },
+  { name: 'slides' },
   { name: 'boundary-before', delta: -1, expectedPages: 1 },
   { name: 'boundary-exact', delta: 0, expectedPages: 1 },
   // 让真实文字行落到下一页。只多 1px 的行盒尾隙是空白，并非正文越界；

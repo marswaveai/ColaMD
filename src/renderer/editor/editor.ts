@@ -144,10 +144,8 @@ export async function createEditor(
 
   handle = createEditorCore(root, {
     doc: defaultContent(),
-    onChange: (text) => {
-      onChange?.(text)
-      onDocumentChange?.()
-    },
+    onChange,
+    onDocumentChange,
     editable: true,
   })
 
