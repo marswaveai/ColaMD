@@ -34,6 +34,8 @@
     });
   }
 
+  let renderedMarkdown;
+
   function render(payload) {
     const markdown = typeof payload.markdown === 'string' ? payload.markdown : '';
     const supportedThemes = new Set([
@@ -46,6 +48,9 @@
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.setProperty('--font-size', `${fontSize}px`);
 
+    // 外观变化只更新 CSS。复用已清洗的正文，保留图片、选区和表格滚动位置。
+    if (markdown === renderedMarkdown) return;
+    renderedMarkdown = undefined;
     try {
       const html = marked.parse(markdown);
       root.innerHTML = sanitize(html);
@@ -53,6 +58,7 @@
       if (!root.textContent.trim() && !root.querySelector('img, input')) {
         root.innerHTML = '<p class="markdown-empty">这份 Markdown 文档没有可阅读内容。</p>';
       }
+      renderedMarkdown = markdown;
     } catch {
       root.innerHTML = '<p class="markdown-empty">文档无法渲染。</p>';
     }

@@ -1397,10 +1397,15 @@ const searchTables = new WeakMap<EditorState['doc'], SearchTable[]>()
 function tablesForSearch(state: EditorState): SearchTable[] {
   const cached = searchTables.get(state.doc)
   if (cached) return cached
-  const parsed = syntaxTree(state)
-  const tree: Tree = parsed.length === state.doc.length ? parsed : markdownParser.parse(state.doc.toString())
   const tables: SearchTable[] = []
-  const front = frontmatterRange(state.doc.toString())
+  const text = state.doc.toString()
+  if (!text.includes('|')) {
+    searchTables.set(state.doc, tables)
+    return tables
+  }
+  const parsed = syntaxTree(state)
+  const tree: Tree = parsed.length === state.doc.length ? parsed : markdownParser.parse(text)
+  const front = frontmatterRange(text)
   tree.iterate({ enter(node) {
     if (front && node.name !== 'Document' && node.from >= front.from && node.from < front.to) return false
     if (node.name !== 'Table') return
@@ -1443,9 +1448,12 @@ export function findTextMatches(state: EditorState, query: string): TextMatch[] 
   if (!query || query.includes('\u0000')) return []
   const matches: TextMatch[] = []
   const pattern = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const regex = new RegExp(pattern, 'gi')
   const scan = (text: string, position: (index: number) => number) => {
-    for (const match of text.matchAll(new RegExp(pattern, 'gi'))) {
-      matches.push({ from: position(match.index!), to: position(match.index! + match[0].length - 1) + 1 })
+    regex.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = regex.exec(text)) !== null) {
+      matches.push({ from: position(match.index), to: position(match.index + match[0].length - 1) + 1 })
     }
   }
   let copied = 0

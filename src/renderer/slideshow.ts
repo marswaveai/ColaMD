@@ -54,8 +54,10 @@ function scroller(): HTMLElement | null {
   return document.querySelector('#editor .cm-scroller') as HTMLElement | null
 }
 
+const pageClass = new RegExp(`(?:^|\\s)${PAGE_CLASS_PREFIX}(\\d+)(?:\\s|$)`)
+
 function pageOfLine(line: Element): number | null {
-  const match = new RegExp(`(?:^|\\s)${PAGE_CLASS_PREFIX}(\\d+)(?:\\s|$)`).exec(line.className ?? '')
+  const match = pageClass.exec(line.className ?? '')
   return match ? Number(match[1]) : null
 }
 
@@ -65,18 +67,23 @@ function pageOfLine(line: Element): number | null {
  * 只有分隔线的那一页不算一页：开头一个 `---`、结尾一个 `---`、或者两个 `---` 挨着，
  * 都不该变成一张没有人要的空白幻灯片。
  */
-function pageNumbers(root: Element): number[] {
-  const found = new Set<number>()
+export function deckBounds(root: Element): Map<number, { first: Element; last: Element }> {
+  const pages = new Map<number, { first: Element; last: Element }>()
   for (const line of Array.from(root.children)) {
     const page = pageOfLine(line)
-    if (page === null) continue
-    if (line.classList.contains('cm-md-hr')) continue
-    found.add(page)
+    if (page === null || line.classList.contains('cm-md-hr')) continue
+    const bounds = pages.get(page)
+    if (bounds) bounds.last = line
+    else pages.set(page, { first: line, last: line })
   }
-  return [...found].sort((a, b) => a - b)
+  return pages
 }
 
-/** 文档的分页。导出幻灯片 PDF 读这里，不自己再算一遍切法。 */
+function pageNumbers(root: Element): number[] {
+  return [...deckBounds(root).keys()].sort((a, b) => a - b)
+}
+
+/** 文档的分页。 */
 export function deckPages(): number[] {
   const root = documentRoot()
   return root ? pageNumbers(root) : []

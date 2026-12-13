@@ -436,6 +436,19 @@ try {
   check('#189 源码模式查找命中远端关键词主动滚入视口', searchVisible.ok, searchVisible)
   await toggle('render', 0)
 
+  // 视觉模式的滚动事件发生在 .cm-scroller，外层 #editor 收不到。
+  await evaluate(`(async () => {
+    document.getElementById('file-toggle-btn').click()
+    document.getElementById('file-panel-outline').click()
+    await new Promise(resolve => setTimeout(resolve, 500))
+    v.scrollDOM.scrollTop = 0
+  })()`)
+  await waitFor("document.querySelector('#outline-list button.active')?.dataset.headingIndex === '0'", '视觉大纲首项未激活')
+  await evaluate('v.scrollDOM.scrollTop = v.scrollDOM.scrollHeight')
+  await waitFor("document.querySelector('#outline-list button.active')?.dataset.headingIndex === '2'", '视觉大纲尾项未激活')
+  check('视觉模式滚到文末只有最后一项高亮', await evaluate("document.querySelectorAll('#outline-list button.active').length === 1"))
+  await evaluate("document.getElementById('file-toggle-btn').click()")
+
   // 源码位置按真实排版测量，代价随光标前的文字线性增长。用接近整篇源码阈值
   // （512K 字符）的文档记录切换耗时，防止退化成多次全文排版。
   let large = '', index = 0
