@@ -84,6 +84,7 @@ try {
     const origin = await snapshot()
     const path = [origin]
     const errors = []
+    if (origin.head !== start || !(Math.abs(origin.x-origin.drawn) <= 2)) errors.push('起点错误')
     for (const target of [...lines, ...lines.slice(0,-1).reverse(), origin.line]) {
       const down = (path.length <= lines.length) === (direction > 0)
       const key = down ? 'ArrowDown' : 'ArrowUp'
@@ -98,7 +99,8 @@ try {
       if (p.pending || p.line !== target) errors.push('应到第' + target + '行')
       if (!(Math.abs(p.x-p.drawn) <= 2)) errors.push('绘制偏移')
       const line = doc.split('\n')[p.line-1]
-      const end = line.startsWith('| ') ? line.indexOf(' |') : line.length
+      const emptyCode = line === '```' && doc.split('\n')[p.line-2] === '```'
+      const end = line.startsWith('| ') ? line.indexOf(' |') : emptyCode ? 0 : line.length
       if ((Math.abs(p.x-origin.x) > 16 || Math.abs(p.drawn-origin.drawn) > 16) &&
         !(p.offset === end && p.x < origin.x)) errors.push('偏列')
       const previous = path.at(-2)
@@ -136,6 +138,33 @@ try {
   await trip('短表格', table.replaceAll(b,'短'),4,1,[3,5,7])
   await trip('文首短引用', '> 短\n\n'+b,9,-1,[1,'临时'])
   await trip('文末短表格',table.replaceAll(b,'短').split('\n').slice(0,5).join('\n'),4,1,[3,5,'临时'])
+  const fence = '```'
+  const user = '这是一个 [示例链接](https://example.com)。\n\n```js\nfunction g(){\nif(x){\nreturn 1\n}\n}\n```\n\n> 文末是一个引用块。光标放在这里按 ↓。'
+  await trip('用户原文',user,user.indexOf('文末')+4,-1,[8])
+  await trip('用户原文多行',user,user.indexOf('文末')+4,-1,[8,7,6])
+  for (const prefix of ['', '> ', '- ']) {
+    const indent = prefix === '- ' ? '  ' : prefix
+    const doc = prefix+a+'\n\n'+indent+fence+'js\n'+indent+b+'\n'+indent+'}\n'+indent+fence+'\n\n'+indent+a
+    await trip(prefix+'代码首行',doc,prefix.length+4,1,[3,4])
+    await trip(prefix+'代码末行',doc,doc.length-6,-1,[5,4])
+    await trip(prefix+'代码向下',doc,doc.indexOf(b)+4,1,[5,8])
+  }
+  const single = a+'\n\n'+fence+'js\n'+b+'\n'+fence+'\n\n'+a
+  await trip('长代码末行向上', single, single.lastIndexOf(a)+4, -1, [4])
+  await trip('长代码末行向下', single, single.indexOf(b)+4, 1, [7])
+  await trip('空代码',a+'\n\n'+fence+'\n'+fence+'\n\n'+b,4,1,[3,4,6])
+  await trip('空代码向上',a+'\n\n'+fence+'\n'+fence+'\n\n'+b,25,-1,[4,3,1])
+  await trip('文末引用','> '+a,6,1,['临时'])
+  await trip('文末代码',fence+'\n'+a+'\n'+fence,8,1,['临时'])
+  const math = a+'\n\n$$\nabcdefghijk\n$$\n\n'+b
+  await trip('正文下移进公式', math, 4, 1, [2,3])
+  await trip('正文上移进公式', math, math.indexOf(b)+4, -1, [4])
+  await trip('公式越过收尾再返回', math, math.indexOf('abc')+4, 1, [7])
+  const inlineBlock = a+'\n$$ abcdefghijk $$\n'+b
+  await trip('单行块公式向下', inlineBlock, 4, 1, [2])
+  await trip('单行块公式向上', inlineBlock, inlineBlock.indexOf(b)+4, -1, [2])
+  await trip('文末短代码', a+'\n\n'+fence+'js\n}\n'+fence,4,1,[3,4,'临时'])
+  await trip('文末短引用', a+'\n\n> 短',4,1,[3,'临时'])
   assert.deepEqual(failures, [])
 } finally {
   socket?.close()

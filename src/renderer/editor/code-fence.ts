@@ -1,5 +1,6 @@
 // 渲染模式下代码块的收尾围栏只是语法：看不见，光标也不该停进去。
 // 收起与原子区间在 live-preview 的装饰层里算；这里管选区落点、删除边界、空代码块的输入和自动补收尾围栏。
+import { relocateCursor } from './vertical-cursor'
 import { ChangeSet, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type ChangeDesc, type ChangeSpec, type Extension, type Text, type TransactionSpec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { DocInput, ensureSyntaxTree } from '@codemirror/language'
@@ -45,7 +46,7 @@ const fenceSelection = EditorState.transactionFilter.of(tr => {
     if (!tail || !insideTail(tail, range.head)) return range
     if (tail.fenceStart === typed && typingZone(tail, range.head)) return range
     changed = true
-    return EditorSelection.cursor(restOf(tail), -1, range.bidiLevel ?? undefined, range.goalColumn)
+    return relocateCursor(range, restOf(tail), -1)
   })
   return changed ? [tr, { sequential: true, selection: EditorSelection.create(ranges, tr.newSelection.mainIndex) }] : tr
 })

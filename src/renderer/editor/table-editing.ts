@@ -1987,19 +1987,65 @@ function exitAfter(state: EditorState, lineEnd: number, returnTo: number): Trans
   }
 }
 
+/** 目标行由块边界决定时，仍在这一视觉行上按原来的像素列取最近的可编辑位置。 */
+function atVerticalGoal(view: EditorView, moved: SelectionRange, edge: number, direction: 1 | -1): SelectionRange {
+  const line = view.state.doc.lineAt(edge)
+  const box = view.coordsAtPos(edge, direction)
+  const point = box && moved.goalColumn !== undefined && view.posAndSideAtCoords({
+    x: view.contentDOM.getBoundingClientRect().left + moved.goalColumn, y: (box.top + box.bottom) / 2,
+  })
+  const start = direction > 0 ? edge : renderedLinePrefix(view.state, line)
+  const end = direction < 0 ? edge : line.to
+  return point && point.pos >= start && point.pos <= end
+    ? relocateCursor(moved, point.pos, point.assoc) : relocateCursor(moved, edge, direction)
+}
+
+const mathClosingLine = /^[ \t>]*(\$\$|\\\])[ \t]*$/
+
+/** 公式折叠时只有一块替换装饰，必须先展开才量得到源码的实际列。上移与越过收尾的下移对称。 */
+function enterBlockMath(view: EditorView, moved: SelectionRange, direction: 1 | -1): boolean {
+  const { state } = view
+  let line = state.doc.lineAt(moved.head)
+  if (direction < 0 && !line.text.trim() && line.number > 1) {
+    const previous = state.doc.line(line.number - 1)
+    if (!mathClosingLine.test(previous.text)) return false
+    line = previous
+  }
+  const math = blockMathAt(state, direction < 0 ? line.to : line.from)
+  if (!math || (state.selection.main.head >= math.from && state.selection.main.head <= math.to)) return false
+  const open = state.doc.lineAt(math.from)
+  const close = state.doc.lineAt(math.to)
+  // 整行被替换才需要重定位，行内带前后正文时保留原生落点。
+  if (open.from !== math.from || close.to !== math.to) return false
+  const skipClose = close.number > open.number && mathClosingLine.test(close.text)
+  const edge = direction > 0 ? math.from : skipClose ? state.doc.line(close.number - 1).to : math.to
+  const select = (cursor: SelectionRange) => view.dispatch({
+    selection: EditorSelection.create([cursor]), userEvent: 'select', scrollIntoView: true,
+  })
+  select(relocateCursor(moved, edge, direction))
+  const target = atVerticalGoal(view, moved, edge, direction)
+  if (target.head !== edge) select(target)
+  return true
+}
+
 /**
  * 块公式最后一行按 ↓：收尾的 `$$` 独占一行时直接越过它，落到块后面；块在文末时新起一段。
  * 停在 `$$` 后面一打字就把公式写坏了。
  */
-function leaveBlockMath(state: EditorState, range: SelectionRange, native: SelectionRange): TransactionSpec | null {
+function leaveBlockMath(view: EditorView, range: SelectionRange, native: SelectionRange): TransactionSpec | null {
+  const { state } = view
   const math = blockMathAt(state, range.head)
   if (!math) return null
   const open = state.doc.lineAt(math.from)
   const close = state.doc.lineAt(math.to)
   if (close.number === open.number || state.doc.lineAt(native.head).number !== close.number
-    || state.doc.lineAt(range.head).number !== close.number - 1 || !/^[ \t>]*(\$\$|\\\])[ \t]*$/.test(close.text)) return null
+    || state.doc.lineAt(range.head).number !== close.number - 1 || !mathClosingLine.test(close.text)) return null
   if (endsDocument(state, range.head, close.to)) return documentEndParagraph(state, range.head)
-  return exitAfter(state, close.to, range.head)
+  const exit = exitAfter(state, close.to, range.head)
+  if (exit.selection instanceof EditorSelection) {
+    exit.selection = EditorSelection.create([atVerticalGoal(view, native, exit.selection.main.head, 1)])
+  }
+  return exit
 }
 
 /** 缩进四格的代码块（属性区里的 YAML 缩进不算）。 */
@@ -2058,7 +2104,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     // 其余正文、代码行与软换行仍交给 CM 的公开移动规则。
     const native = moveVerticallyVisible(view, range, direction > 0)
     if (direction > 0 && range.empty) {
-      const exit = leaveBlockMath(view.state, range, native) ?? leaveDocumentEnd(view, range, native)
+      const exit = leaveBlockMath(view, range, native) ?? leaveDocumentEnd(view, range, native)
       if (exit) {
         view.dispatch(exit)
         focusParagraph(view)
@@ -2066,6 +2112,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
       }
     }
     const moved = movePastSeparators(view, range, direction, native)
+    if (range.empty && enterBlockMath(view, moved, direction)) return true
     const line = view.state.doc.lineAt(moved.head)
     const start = editableLine(view.state, line)?.from ?? line.from
     const skipped = moved.head !== native.head

@@ -690,8 +690,10 @@ export function inParagraphSeparator(state: EditorState, pos: number): boolean {
 
 /** 包含 pos 的块公式（含两端定界符），没有返回 null。 */
 export function blockMathAt(state: EditorState, pos: number): { from: number; to: number } | null {
-  const layout = state.field(paragraphLayoutField, false)
-  return layout?.protection.math.find(range => pos >= range.from && pos <= range.to) ?? null
+  const math = state.field(paragraphLayoutField, false)?.protection.math
+  if (!math?.length) return null
+  const range = math[firstEndingAtOrAfter(math, pos)]
+  return range && range.from <= pos ? range : null
 }
 
 /** Delete 等按键取下一条可见行的起点，分隔中藏着的源码行不算。 */

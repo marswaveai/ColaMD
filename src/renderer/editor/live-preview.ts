@@ -21,6 +21,7 @@
 // 表现为「整个界面错乱」。StateField + provide 提供的是装饰集本身，不是函数，
 // 跨行替换与块级 widget 才被允许。
 
+import { relocateCursor } from './vertical-cursor'
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
 import { EditorSelection, EditorState, MapMode, Prec, RangeSet, RangeSetBuilder, Transaction, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
 import { forceParsing, syntaxTree } from '@codemirror/language'
@@ -542,7 +543,8 @@ export function closingFence(state: EditorState, fence: SyntaxNode): FenceTail |
   const close = state.doc.lineAt(mark.from)
   const empty = close.number === open.number + 1
   const cursor = state.selection.main
-  const draft = empty && !exportingCleanly(state) && cursor.from >= open.from && cursor.to <= open.to
+  // 上下经过已有的空块时保留可输入的空行。开始打字后目标列清空，沿用原来的围栏编辑规则。
+  const draft = empty && cursor.goalColumn === undefined && !exportingCleanly(state) && cursor.from >= open.from && cursor.to <= open.to
   return {
     draft,
     block: fence.from,
@@ -1999,7 +2001,7 @@ const renderedPrefixSelection = EditorState.transactionFilter.of(tr => {
     const end = renderedLinePrefix(tr.startState, tr.startState.doc.lineAt(range.head))
     if (range.head >= end) return range
     changed = true
-    return EditorSelection.cursor(end, 1, range.bidiLevel ?? undefined, range.goalColumn)
+    return relocateCursor(range, end, 1)
   })
   return changed ? [tr, { sequential: true, selection: EditorSelection.create(ranges, selection.mainIndex) }] : tr
 })
