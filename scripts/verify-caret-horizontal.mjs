@@ -144,6 +144,53 @@ await withCaretEditor('caret-horizontal', async ({ send, evaluate, reset, settle
   await check('选择代码末行', original, 20, [['SR',21,20], ['SL',20]])
   await check('选择段落', '甲乙\n\n丙丁', 1, [['SR',2,1], ['SR',4,1], ['SR',5,1]])
   await check('选公式', 'a$x$b', 1, [['SR',4,1], ['SL',1]])
+  // RTL 段内部向右时源码偏移递减。逐步检查视觉位置，选区只应覆盖一个字形。
+  for (const [doc, from, to, after] of [
+    ['中 **שלום** EN', 4, 8, 10], ['中 [שלום](url) EN', 3, 7, 13], ['中 `مرحبا` EN', 3, 8, 9],
+  ]) {
+    await reset(doc, 2)
+    const positions = [2, ...Array.from({ length: to - from - 1 }, (_, i) => to - 1 - i), after]
+    const xs = []
+    for (const pos of positions) {
+      if (xs.length) await press('R')
+      const p = await evaluate('(' + measure + ')()')
+      assert.equal(p.head, pos, doc)
+      if (xs.length) assert.ok(p.x > xs.at(-1), doc)
+      xs.push(p.x)
+    }
+    for (let i = positions.length - 2; i >= 0; i--) {
+      await press('L')
+      const p = await evaluate('(' + measure + ')()')
+      assert.equal(p.head, positions[i], doc)
+      assert.ok(near(p.x, xs[i]), doc)
+    }
+    await press('SR')
+    const selected = await evaluate('(' + measure + ')()')
+    assert.deepEqual([selected.anchor, selected.head], [to, to - 1])
+    assert.equal(selected.boxes.length, 1)
+    assert.ok(near(selected.boxes[0][1], xs[1]) && selected.boxes[0][0] >= xs[0] - 2)
+    await press('SL')
+    assert.equal(await evaluate('v.state.selection.main.head'), 2)
+    await press('AR')
+    assert.equal(await evaluate('v.state.selection.main.head'), after)
+    await press('AL')
+    assert.equal(await evaluate('v.state.selection.main.head'), 2)
+    assert.equal(await evaluate('v.state.doc.toString()'), doc)
+    console.log(JSON.stringify({ doc, positions, xs, selected }))
+  }
+  // 表格每一列独立折行，行尾不能跑到邻格。按实际第二行首字确定第一行末尾。
+  const longTable = '| ' + '测试'.repeat(100) + ' | b |\n| --- | --- |'
+  await reset(longTable, 5)
+  const boundary = await evaluate(`(() => {
+    const top = v.coordsAtPos(2).top
+    for (let i = 3; i < 202; i++) if (v.coordsAtPos(i, 1).top > top + 5) return i
+  })()`)
+  assert.ok(boundary > 5)
+  await press('MR')
+  assert.equal(await evaluate('v.state.selection.main.head'), boundary)
+  await press('SML')
+  assert.deepEqual(await evaluate('[v.state.selection.main.anchor,v.state.selection.main.head]'), [boundary, 2])
+  assert.equal(await evaluate('v.state.doc.toString()'), longTable)
   // 真点击，拦截写入以免覆盖用户剪贴板。按钮出现前后都以文字为定位基准。
   for (const dark of [false, true]) {
     await evaluate("document.body.classList.toggle('theme-dark', " + dark + ")")
@@ -184,5 +231,16 @@ await withCaretEditor('caret-horizontal', async ({ send, evaluate, reset, settle
     })()`), true)
   }
 
+  // 正式配置没有打开多光标。临时启用后，实际按键和输入都要作用到每个可见位置。
+  await reset('a**bc**d\na[ef](url)g')
+  await evaluate(`v.setState(v.state.constructor.create({
+    doc: v.state.doc, extensions: [v.state.config.base, v.state.constructor.allowMultipleSelections.of(true)],
+    selection: v.state.selection.constructor.create([1,10].map(p => v.state.selection.constructor.cursor(p)), 1)
+  }));v.focus()`)
+  await press('R')
+  assert.deepEqual(await evaluate('[...v.state.selection.ranges.map(r => r.head), v.state.selection.mainIndex]'), [4,12,1])
+  await send('Input.insertText', { text: 'X' })
+  await settle()
+  assert.equal(await evaluate('v.state.doc.toString()'), 'a**bXc**d\na[eXf](url)g')
   assert.deepEqual(failures, [])
 }, system)

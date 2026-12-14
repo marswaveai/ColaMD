@@ -22,8 +22,8 @@
 // 跨行替换与块级 widget 才被允许。
 
 import { relocateCursor } from './vertical-cursor'
-import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
-import { EditorSelection, EditorState, MapMode, Prec, RangeSet, RangeSetBuilder, Transaction, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
+import { Decoration, Direction, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
+import { EditorSelection, EditorState, MapMode, Prec, RangeSet, RangeSetBuilder, Transaction, StateEffect, StateField, type Extension, type Line, type SelectionRange } from '@codemirror/state'
 import { forceParsing, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import katex from 'katex'
@@ -2006,11 +2006,44 @@ function markerEdge(state: EditorState, pos: number, direction: number, canonica
   }
 }
 
-function horizontal(view: EditorView, dir: 1 | -1, extend: boolean, word: boolean): boolean {
+// 被隐藏标记包住的 RTL 文字：视觉左端对应源码末端。直接把这个末端归到
+// 闭标记之后会跳回视觉右端，下一次左移又进入同一个词。选区在词内按逻辑端点保存。
+function rtlMovement(view: EditorView, range: SelectionRange, dir: 1 | -1, extend: boolean, word: boolean,
+  start: number): SelectionRange | null {
   const { state } = view
-  const range = state.selection.main
-  if (view.composing || state.selection.ranges.length !== 1 || (!range.empty && !extend)) return false
+  const line = state.doc.lineAt(range.head)
+  const span = view.bidiSpans(line).find(s => s.dir === Direction.RTL
+    && line.from + s.from <= Math.max(range.head, start) && line.from + s.to >= Math.min(range.head, start))
+  if (!span) return null
+  const left = line.from + span.to, right = line.from + span.from
+  const before = markerEdge(state, right, -1, true), after = markerEdge(state, left, 1, true)
+  if (before === right || after === left) return null
+  const entry = dir > 0 ? left : right, exit = dir > 0 ? right : left
+  const outside = dir > 0 ? after : before
+  // 从外侧反选回整个词时，回到词内的锚点，避免只选中一侧定界符。
+  const entering = start !== range.head && (range.empty || range.anchor === outside)
+  const pos = entering ? entry : range.head
+  if (pos === exit && !range.empty) {
+    const cursor = EditorSelection.cursor(outside, dir)
+    const next = word ? view.moveByGroup(cursor, dir > 0) : view.moveByChar(cursor, dir > 0)
+    const anchor = range.anchor === entry ? (dir > 0 ? before : after) : range.anchor
+    return EditorSelection.range(anchor, next.head)
+  }
+  if (pos < right || pos > left || pos === exit) return null
+  const cursor = EditorSelection.cursor(pos, -dir, span.level)
+  const moved = word ? view.moveByGroup(cursor, dir > 0) : view.moveByChar(cursor, dir > 0)
+  const anchor = entering && !range.empty ? exit : range.empty ? pos : range.anchor
+  const head = moved.head === left ? exit : moved.head
+  if (extend && anchor !== head) return EditorSelection.range(anchor, head, undefined, span.level, dir)
+  return head === exit ? EditorSelection.cursor(outside, dir) : moved
+}
+
+function horizontalRange(view: EditorView, range: SelectionRange, dir: 1 | -1, extend: boolean, word: boolean): SelectionRange | null {
+  const { state } = view
+  if (!range.empty && !extend) return null
   let start = markerEdge(state, range.head, dir)
+  const rtl = rtlMovement(view, range, dir, extend, word, start)
+  if (rtl) return rtl
   // 容器前缀和围栏可能相接，左移从整段结构之前出发。
   if (dir < 0 && (extend || start !== range.head)) {
     const line = state.doc.lineAt(start)
@@ -2019,15 +2052,27 @@ function horizontal(view: EditorView, dir: 1 | -1, extend: boolean, word: boolea
   // 开头行编辑态会收起整个空块。向右进入它的输入行，与从输入行按左对称。
   const tail = dir > 0 ? hiddenFenceTailAt(state, start) : null
   const enterEmpty = tail?.draft && start === tail.codeEnd
-  if (!extend && !enterEmpty && start === range.head) return false
+  if (!extend && !enterEmpty && start === range.head) return null
   const cursor = start === range.head ? range : EditorSelection.cursor(start)
   const moved = word ? view.moveByGroup(cursor, dir > 0) : view.moveByChar(cursor, dir > 0)
   let head = enterEmpty ? tail.fenceStart : moved.head
   if (extend && dir > 0) head = Math.max(head, renderedLinePrefix(state, state.doc.lineAt(head)))
-  if (start === range.head && head === moved.head) return false
-  const anchor = range.empty ? start : range.anchor
-  const target = extend ? EditorSelection.range(anchor, head) : EditorSelection.cursor(head, -dir)
-  view.dispatch({ selection: EditorSelection.create([target]), scrollIntoView: true, userEvent: 'select' })
+  if (start === range.head && head === moved.head) return null
+  return extend ? EditorSelection.range(range.empty ? start : range.anchor, head) : EditorSelection.cursor(head, -dir)
+}
+
+function horizontal(view: EditorView, dir: 1 | -1, extend: boolean, word: boolean): boolean {
+  if (view.composing) return false
+  const { ranges, mainIndex } = view.state.selection
+  const targets = ranges.map(range => horizontalRange(view, range, dir, extend, word))
+  if (ranges.length === 1 && !targets[0]) return false
+  const selection = EditorSelection.create(ranges.map((range, i) => {
+    if (targets[i]) return targets[i]
+    if (!extend && !range.empty) return EditorSelection.cursor(dir > 0 ? range.to : range.from)
+    const next = word ? view.moveByGroup(range, dir > 0) : view.moveByChar(range, dir > 0)
+    return extend ? EditorSelection.range(range.anchor, next.head) : next
+  }), mainIndex)
+  view.dispatch({ selection, scrollIntoView: true, userEvent: ranges.length > 1 ? 'select.horizontal' : 'select' })
   return true
 }
 
@@ -2065,11 +2110,11 @@ const renderedSelection = EditorState.transactionFilter.of(tr => {
     // 进入块时可能刚从图表变回源码，或展开了空围栏。以落点处的新装饰为准。
     const end = renderedLinePrefix(tr.state, tr.state.doc.lineAt(range.head))
     let head = Math.max(end, range.head)
-    // CM 横向移动给光标带上贴边方向。只有单个有方向的落点需要归并。
+    // CM 横向移动给光标带上贴边方向。多光标只归并方向键命令产生的落点。
     // 其他命令也会派发 select（如 Delete 保留下一块并定位），没有方向时尊重指定偏移。
-    if (selection.ranges.length === 1 && tr.startState.selection.ranges.length === 1
+    if (tr.isUserEvent('select.horizontal') || (selection.ranges.length === 1 && tr.startState.selection.ranges.length === 1
       && tr.annotation(Transaction.userEvent) === 'select'
-      && range.assoc !== 0 && range.goalColumn === undefined) {
+      && range.assoc !== 0 && range.goalColumn === undefined)) {
       head = markerEdge(tr.state, head, -1, true)
       head = markerEdge(tr.state, head, 1, true)
     }

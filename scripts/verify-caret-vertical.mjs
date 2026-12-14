@@ -99,5 +99,10 @@ await withCaretEditor('caret-vertical', async ({ send, evaluate, reset, settle }
   await trip('单行块公式向上', inlineBlock, inlineBlock.indexOf(b)+4, -1, [2])
   await trip('文末短代码', a+'\n\n'+fence+'js\n}\n'+fence,4,1,[3,4,'临时'])
   await trip('文末短引用', a+'\n\n> 短',4,1,[3,'临时'])
+  await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 950, deviceScaleFactor: 1, mobile: false })
+  for (const prefix of ['', '# ', '- ', '> ', '| ']) {
+    const doc = prefix + '中文测试'.repeat(18) + (prefix === '| ' ? ' | b |\n| --- | --- |' : '')
+    await trip(prefix + '窄窗折行', doc, prefix.length + 3, 1, [1, 1])
+  }
   assert.deepEqual(failures, [])
 })

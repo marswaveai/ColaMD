@@ -1850,7 +1850,7 @@ function endsDocument(state: EditorState, head: number, end: number): boolean {
 function leaveDocumentEnd(view: EditorView, range: SelectionRange, native: SelectionRange): TransactionSpec | null {
   const { state } = view
   const caret = view.coordsAtPos(range.head, range.assoc || 1)
-  const landed = view.coordsAtPos(native.head, 1)
+  const landed = view.coordsAtPos(native.head, native.assoc || 1)
   if (!caret || !landed) return null
   const top = topBlockAt(state, range.head)
   const landedLine = state.doc.lineAt(native.head)
@@ -1858,7 +1858,8 @@ function leaveDocumentEnd(view: EditorView, range: SelectionRange, native: Selec
   const fence = fencedCodeAt(state, range.head, [-1])
   const unclosed = !!fence && !closingFence(state, fence) && atDocumentEnd(state, state.doc.lineAt(range.head).to)
   const trailing = !landedLine.text.trim() && (unclosed || !!top && top.to < landedLine.from && endsDocument(state, range.head, top.to))
-  if (landed.top >= caret.bottom - 1 && !trailing) return null
+  // 大字号标题的字形盒会跨过行距。下一视觉行的中心已移出当前行，就还没到底。
+  if ((landed.top + landed.bottom) / 2 > caret.bottom && !trailing) return null
   return documentEndParagraph(state, range.head)
 }
 
