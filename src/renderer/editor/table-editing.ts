@@ -1633,6 +1633,26 @@ function moveAcrossCell(view: EditorView, direction: number, extend = false): bo
   return true
 }
 
+// CM 在编辑器左右边缘探测视觉行首尾。表格每列独立折行，探测范围必须限制在当前格内。
+function moveCellBoundary(view: EditorView, end: boolean, extend: boolean): boolean {
+  if (view.state.selection.ranges.length !== 1) return false
+  const current = currentCell(view.state)
+  if (!current?.cell) return false
+  const range = view.state.selection.main
+  const caret = view.coordsAtPos(range.head, range.assoc || 1)
+  const element = view.contentDOM.querySelector<HTMLElement>(
+    `${tableDOMSelector(view.state, current.table.from)} [data-table-row="${current.row}"] .cm-md-table-cell[data-column="${current.column}"]`)
+  if (!caret || !element) return false
+  const box = element.getBoundingClientRect()
+  const point = cellAtPoint(view, { clientX: end ? box.right - 2 : box.left + 2, clientY: (caret.top + caret.bottom) / 2 })
+  if (!point || point.from !== current.cell.start) return false
+  const assoc = end ? -1 : 1
+  const target = extend ? EditorSelection.range(range.anchor, point.pos, undefined, undefined, assoc)
+    : EditorSelection.cursor(point.pos, assoc)
+  view.dispatch({ selection: EditorSelection.create([target]), scrollIntoView: true, userEvent: 'select' })
+  return true
+}
+
 function cellAtPoint(view: EditorView, event: Pick<MouseEvent, 'clientX' | 'clientY'>) {
   const element = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('.cm-md-table-cell')
   const row = element?.closest<HTMLElement>('.cm-md-table-row')
@@ -2072,6 +2092,10 @@ export const tableEditing = [
     { mac: 'Alt-Delete', win: 'Ctrl-Delete', linux: 'Ctrl-Delete', run: view => deleteAtBoundary(view, 1) },
     { mac: 'Mod-Backspace', run: view => deleteToCellEdge(view, -1) },
     { mac: 'Mod-Delete', run: view => deleteToCellEdge(view, 1) },
+    { key: 'Home', run: view => moveCellBoundary(view, false, false), shift: view => moveCellBoundary(view, false, true) },
+    { key: 'End', run: view => moveCellBoundary(view, true, false), shift: view => moveCellBoundary(view, true, true) },
+    { mac: 'Cmd-ArrowLeft', run: view => moveCellBoundary(view, false, false), shift: view => moveCellBoundary(view, false, true) },
+    { mac: 'Cmd-ArrowRight', run: view => moveCellBoundary(view, true, false), shift: view => moveCellBoundary(view, true, true) },
     { key: 'ArrowLeft', run: view => moveAcrossCell(view, -1) },
     { key: 'ArrowRight', run: view => moveAcrossCell(view, 1) },
     { key: 'Shift-ArrowLeft', run: view => moveAcrossCell(view, -1, true) },

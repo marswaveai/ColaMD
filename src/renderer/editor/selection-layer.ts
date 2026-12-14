@@ -80,8 +80,22 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
     const lineRect = lineEl.getBoundingClientRect()
     if (lineRect.height <= 0) continue
 
-    // 表格行与块级 widget（图表、块公式、HTML 块）仍交给官方按段绘制，但范围已裁到本行。
-    if (lineEl.classList.contains('cm-md-table-row') || lineEl.querySelector(SPECIAL_BLOCK_SELECTOR)) {
+    // 双向文字两端可能反序，且隐藏定界符的坐标可能在整个词的另一侧。
+    // 直接取浏览器实际排出的字形片段。表格各列独立折行，也不能用整行宽度推算。
+    const table = lineEl.classList.contains('cm-md-table-row')
+    if (segFrom < segTo && (table || view.bidiSpans(line).some(span => span.dir === Direction.RTL))) {
+      const start = view.domAtPos(segFrom, 1), end = view.domAtPos(segTo, -1)
+      const dom = document.createRange()
+      dom.setStart(start.node, start.offset)
+      dom.setEnd(end.node, end.offset)
+      for (const rect of dom.getClientRects()) {
+        const piece = makePiece(rect.left, rect.top, rect.right, rect.bottom, baseLeft, baseTop)
+        if (piece) markers.push(piece)
+      }
+      continue
+    }
+
+    if (lineEl.querySelector(SPECIAL_BLOCK_SELECTOR)) {
       const sub = EditorSelection.range(segFrom, segTo)
       if (!sub.empty) {
         markers.push(...RectangleMarker.forRange(view, 'cm-selectionBackground', sub))
