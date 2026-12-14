@@ -936,7 +936,7 @@ function collectHighlight(
         active ? MARK({ class: 'cm-md-marker' }) : edge
       ranges.push({ from: start, to: start + 2, deco: delimiter(hiddenOpening) })
       ranges.push({ from: end - 2, to: end, deco: delimiter(hiddenClosing) })
-      ranges.push({ from: start + 2, to: end - 2, deco: MARK({ class: 'cm-md-highlight' }) })
+      ranges.push({ from: start + 2, to: end - 2, deco: MARK({ inlineFormat: true, class: 'cm-md-highlight' }) })
     }
   }
   if (!tables.length) {
@@ -1170,7 +1170,7 @@ function collectLinks(state: EditorState, ranges: DecorationRange[], front: Rang
     ranges.push({
       from: text.from,
       to: text.to,
-      deco: MARK({ class: 'cm-md-link', attributes: { 'data-href': href } }),
+      deco: MARK({ inlineFormat: true, class: 'cm-md-link', attributes: { 'data-href': href } }),
     })
     return false
   })
@@ -1302,7 +1302,7 @@ function collectHTML(
         ranges.push({ from: node.from, to: node.to, deco: hiddenOpening })
         ranges.push({ from: pair.closeFrom, to: pair.closeTo, deco: hiddenClosing })
         if (pair.closeFrom > node.to) {
-          ranges.push({ from: node.to, to: pair.closeFrom, deco: Decoration.mark({ attributes: { style: pair.style } }) })
+          ranges.push({ from: node.to, to: pair.closeFrom, deco: Decoration.mark({ inlineFormat: true, attributes: { style: pair.style } }) })
         }
         return false
       }
@@ -1738,19 +1738,19 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
           break
         }
         case 'InlineCode': {
-          ranges.push({ from, to, deco: MARK({ class: 'cm-md-inlinecode' }) })
+          ranges.push({ from, to, deco: MARK({ inlineFormat: true, class: 'cm-md-inlinecode' }) })
           break
         }
         case 'StrongEmphasis': {
-          ranges.push({ from, to, deco: MARK({ class: 'cm-md-strong' }) })
+          ranges.push({ from, to, deco: MARK({ inlineFormat: true, class: 'cm-md-strong' }) })
           break
         }
         case 'Emphasis': {
-          ranges.push({ from, to, deco: MARK({ class: 'cm-md-em' }) })
+          ranges.push({ from, to, deco: MARK({ inlineFormat: true, class: 'cm-md-em' }) })
           break
         }
         case 'Strikethrough': {
-          ranges.push({ from, to, deco: MARK({ class: 'cm-md-strike' }) })
+          ranges.push({ from, to, deco: MARK({ inlineFormat: true, class: 'cm-md-strike' }) })
           break
         }
         case 'URL': {
@@ -2100,13 +2100,38 @@ const renderedPrefixAtoms = EditorView.atomicRanges.of(view => {
   return RangeSet.of(ranges)
 })
 
+// 拖选的两端可能分别贴在定界符内外。选中同一段格式里的文字时，不能只带走
+// 一侧标记。整段连同两侧一起选中、跨格式和跨段选择仍保留原始区间。
+function pointerTextRange(state: EditorState, range: SelectionRange): SelectionRange {
+  const decorations = state.field(livePreviewField)
+  let from = range.from, to = range.to
+  decorations.between(from, from, (a, b, value) => {
+    if (value.spec.hiddenEdge === -1 && a <= from) from = Math.max(from, b)
+  })
+  decorations.between(to, to, (a, b, value) => {
+    if (value.spec.hiddenEdge === 1 && b >= to) to = Math.min(to, a)
+  })
+  if (from >= to || (from === range.from) === (to === range.to)) return range
+  let inside = false
+  decorations.between(from, from, (a, b, value) => {
+    if (value.spec.inlineFormat && a <= from && b >= to) inside = true
+  })
+  if (!inside) return range
+  return range.anchor < range.head ? EditorSelection.range(from, to) : EditorSelection.range(to, from)
+}
+
 // 原子区间不含换行：鼠标即使吸到较近的左端，也仍然在所点的那一行。
 const renderedSelection = EditorState.transactionFilter.of(tr => {
   if (tr.docChanged || !tr.selection || !tr.isUserEvent('select')) return tr
   const selection = tr.selection
   let changed = false
   const ranges = selection.ranges.map(range => {
-    if (!range.empty) return range
+    if (!range.empty) {
+      if (!tr.isUserEvent('select.pointer')) return range
+      const text = pointerTextRange(tr.state, range)
+      if (text !== range) changed = true
+      return text
+    }
     // 进入块时可能刚从图表变回源码，或展开了空围栏。以落点处的新装饰为准。
     const end = renderedLinePrefix(tr.state, tr.state.doc.lineAt(range.head))
     let head = Math.max(end, range.head)

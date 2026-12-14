@@ -231,6 +231,22 @@ await withCaretEditor('caret-horizontal', async ({ send, evaluate, reset, settle
     })()`), true)
   }
 
+  // Option 拖到加粗文字末尾后直接替换。不能让选区只吞掉一侧的星号。
+  await reset('a**bc**d\na**ef**g', 3)
+  for (const [type, pos] of [['mousePressed', 3], ['mouseMoved', 14], ['mouseReleased', 14]]) {
+    const [x, y] = await evaluate(`(() => {
+      const rect = v.coordsAtPos(${pos})
+      return [rect.left + 1, (rect.top + rect.bottom) / 2]
+    })()`)
+    await send('Input.dispatchMouseEvent', { type, x, y, modifiers: 1, button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 })
+    await settle()
+  }
+  assert.deepEqual(await evaluate('[v.state.selection.main.from,v.state.selection.main.to]'), [3,5])
+  await send('Input.insertText', { text: 'X' })
+  await settle()
+  assert.equal(await evaluate('v.state.doc.toString()'), 'a**X**d\na**ef**g')
+
   // 正式配置没有打开多光标。临时启用后，实际按键和输入都要作用到每个可见位置。
   await reset('a**bc**d\na[ef](url)g')
   await evaluate(`v.setState(v.state.constructor.create({
