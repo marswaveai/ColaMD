@@ -237,8 +237,9 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
   }
 }
 
-/** 把区间藏起来（只是看不见，文本还在）。 */
-const hide = (from: number, to: number) => Decoration.replace({})
+// 同一视觉位置只保留一个键盘落点。成对标记取外侧，行首结构取正文侧。
+const hiddenOpening = Decoration.replace({ hiddenEdge: -1 })
+const hiddenClosing = Decoration.replace({ hiddenEdge: 1 })
 const hideLinePrefix = Decoration.replace({ linePrefix: true })
 
 /**
@@ -255,7 +256,7 @@ function hideMarker(state: EditorState, from: number, to: number, ranges: Decora
   // 光标在这一行时标记要露出来（这是「当前行看源码」的手感），但它不属于正文。
   // 给它一个类名，复制和导出才认得出它并丢掉：2026-09-26 发现，在一行里选一段带加粗的
   // 文字，纯文本里带着 `**`，因为标记只在光标离开这一行时才从 DOM 里消失。
-  ranges.push({ from, to: end, deco: visible ? MARK({ class: 'cm-md-marker' }) : linePrefix ? hideLinePrefix : hide(from, end) })
+  ranges.push({ from, to: end, deco: visible ? MARK({ class: 'cm-md-marker' }) : linePrefix ? hideLinePrefix : hiddenClosing })
 }
 
 interface DecorationRange {
@@ -931,10 +932,10 @@ function collectHighlight(
       if (blocked[firstOverlap(blocked, start)]?.from < end) continue
       const active = isActiveLine(state, start)
       // 藏定界符，给中间那段加底色；光标在这一行时定界符露出来，但仍要能认出来
-      const delimiter = (from: number, to: number) =>
-        active ? MARK({ class: 'cm-md-marker' }) : hide(from, to)
-      ranges.push({ from: start, to: start + 2, deco: delimiter(start, start + 2) })
-      ranges.push({ from: end - 2, to: end, deco: delimiter(end - 2, end) })
+      const delimiter = (edge: Decoration) =>
+        active ? MARK({ class: 'cm-md-marker' }) : edge
+      ranges.push({ from: start, to: start + 2, deco: delimiter(hiddenOpening) })
+      ranges.push({ from: end - 2, to: end, deco: delimiter(hiddenClosing) })
       ranges.push({ from: start + 2, to: end - 2, deco: MARK({ class: 'cm-md-highlight' }) })
     }
   }
@@ -1164,8 +1165,8 @@ function collectLinks(state: EditorState, ranges: DecorationRange[], front: Rang
     if (isActiveRange(state, node.from, node.to)) return false
     const url = node.node.getChild('URL')!
     const href = state.doc.sliceString(url.from, url.to)
-    ranges.push({ from: node.from, to: text.from, deco: hide(node.from, text.from) })
-    ranges.push({ from: text.to, to: node.to, deco: hide(text.to, node.to) })
+    ranges.push({ from: node.from, to: text.from, deco: hiddenOpening })
+    ranges.push({ from: text.to, to: node.to, deco: hiddenClosing })
     ranges.push({
       from: text.from,
       to: text.to,
@@ -1298,8 +1299,8 @@ function collectHTML(
       const pair = inlinePair(state, node.from, node.to)
       if (pair) {
         paired.add(pair.closeFrom)
-        ranges.push({ from: node.from, to: node.to, deco: Decoration.replace({}) })
-        ranges.push({ from: pair.closeFrom, to: pair.closeTo, deco: Decoration.replace({}) })
+        ranges.push({ from: node.from, to: node.to, deco: hiddenOpening })
+        ranges.push({ from: pair.closeFrom, to: pair.closeTo, deco: hiddenClosing })
         if (pair.closeFrom > node.to) {
           ranges.push({ from: node.to, to: pair.closeFrom, deco: Decoration.mark({ attributes: { style: pair.style } }) })
         }
@@ -1370,7 +1371,11 @@ class CodeCopyWidget extends WidgetType {
     button.textContent = isChinese() ? '复制' : 'Copy'
     button.setAttribute('data-code', this.code)
     button.contentEditable = 'false'
-    return button
+    // CM 按 widget 根节点量行尾。只有按钮脱离文字流，空行内锚点留在最后一个字旁。
+    const anchor = document.createElement('span')
+    anchor.className = 'code-copy-anchor'
+    anchor.append(button)
+    return anchor
   }
 
   ignoreEvent(): boolean {
@@ -1476,7 +1481,7 @@ function collectBlocks(
         breaks.push(lineFrom)
         ranges.push({ from: lineFrom, to: lineFrom, deco: BLOCK('cm-md-hr') })
         if (!isActiveLine(state, node.from)) {
-          ranges.push({ from: node.from, to: node.to, deco: hide(node.from, node.to) })
+          ranges.push({ from: node.from, to: node.to, deco: hiddenClosing })
         }
         break
       }
@@ -1685,7 +1690,7 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
 
       switch (node.name) {
         case 'Escape':
-          if (state.sliceDoc(from, to) === '\\>') ranges.push({ from, to: from + 1, deco: hide(from, from + 1) })
+          if (state.sliceDoc(from, to) === '\\>') ranges.push({ from, to: from + 1, deco: hiddenOpening })
           break
         case 'ATXHeading1':
         case 'ATXHeading2':
@@ -1714,7 +1719,10 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
           if (node.name === 'CodeMark' && fence?.name === 'FencedCode' && mermaid.has(fence.from)) break
           // 正在亲手敲的收尾围栏照常显示；其余收尾围栏由代码块整行收起或留作空行。
           const typed = node.name === 'CodeMark' && fence?.name === 'FencedCode' && typingClosingMark(state, fence, from)
-          ranges.push({ from, to, deco: active || typed ? MARK({ class: 'cm-md-marker' }) : hide(from, to) })
+          // 行内标记取外侧。开头围栏停在语言名前，收尾的落点由 fenceTail 统一处理。
+          let edge = from === fence?.from ? hiddenOpening : hiddenClosing
+          if (fence?.name === 'FencedCode') edge = from === fence.from ? hiddenClosing : Decoration.replace({})
+          ranges.push({ from, to, deco: active || typed ? MARK({ class: 'cm-md-marker' }) : edge })
           break
         }
         case 'CodeInfo': {
@@ -1918,7 +1926,7 @@ export function hiddenFenceTailAt(state: EditorState, pos: number): FenceTail | 
  * 文档变化、解析推进、导出开关切换时重算；单纯移动光标或拖选文字时，只有跨进/跨出
  * 块级替换区（表格、图、块公式、HTML 块、属性区）才重算，避免大文档拖选卡死（#201）。
  */
-const tableBreakAtoms = new WeakMap<DecorationSet, DecorationSet>()
+const inlineWidgetAtoms = new WeakMap<DecorationSet, DecorationSet>()
 
 export const livePreviewField = StateField.define<DecorationSet>({
   create: (state) => buildDecorations(state, null),
@@ -1943,10 +1951,15 @@ export const livePreviewField = StateField.define<DecorationSet>({
   },
   provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view => {
     const decorations = view.state.field(field)
-    let atoms = tableBreakAtoms.get(decorations)
+    let atoms = inlineWidgetAtoms.get(decorations)
     if (!atoms) {
-      atoms = decorations.update({ filter: (_from, _to, value) => value.spec.widget instanceof TableBreakWidget })
-      tableBreakAtoms.set(decorations, atoms)
+      // 整体显示的行内对象只有左右两个边界。进块展开源码的组件保留自己的导航。
+      atoms = decorations.update({ filter: (_from, _to, value) => {
+        const widget = value.spec.widget
+        return widget instanceof ImageWidget || widget instanceof FootnoteRefWidget
+          || (widget instanceof HTMLWidget && !widget.block)
+      } })
+      inlineWidgetAtoms.set(decorations, atoms)
     }
     return atoms
   }), EditorView.atomicRanges.of(view => {
@@ -1976,6 +1989,57 @@ export function renderedLinePrefix(state: EditorState, line: Line): number {
   return parsed && end > line.from + parsed.markerStart ? Math.max(end, line.from + parsed.bodyStart) : end
 }
 
+// 原子区间只跳过内部，仍会在两端各停一次。对完全不可见的语法，先越过
+// 出发点贴着的标记，再交给 CM 走一个字素或词组。只查两端，兼容嵌套标记。
+function markerEdge(state: EditorState, pos: number, direction: number, canonical = false): number {
+  const decorations = state.field(livePreviewField)
+  for (;;) {
+    let next = pos
+    decorations.between(pos, pos, (from, to, value) => {
+      const edge = value.spec.hiddenEdge
+      if (!edge || (canonical && edge !== direction)) return
+      if (direction > 0 && to > next) next = to
+      if (direction < 0 && from < next) next = from
+    })
+    if (next === pos) return pos
+    pos = next
+  }
+}
+
+function horizontal(view: EditorView, dir: 1 | -1, extend: boolean, word: boolean): boolean {
+  const { state } = view
+  const range = state.selection.main
+  if (view.composing || state.selection.ranges.length !== 1 || (!range.empty && !extend)) return false
+  let start = markerEdge(state, range.head, dir)
+  // 容器前缀和围栏可能相接，左移从整段结构之前出发。
+  if (dir < 0 && (extend || start !== range.head)) {
+    const line = state.doc.lineAt(start)
+    if (start <= renderedLinePrefix(state, line)) start = line.from
+  }
+  // 开头行编辑态会收起整个空块。向右进入它的输入行，与从输入行按左对称。
+  const tail = dir > 0 ? hiddenFenceTailAt(state, start) : null
+  const enterEmpty = tail?.draft && start === tail.codeEnd
+  if (!extend && !enterEmpty && start === range.head) return false
+  const cursor = start === range.head ? range : EditorSelection.cursor(start)
+  const moved = word ? view.moveByGroup(cursor, dir > 0) : view.moveByChar(cursor, dir > 0)
+  let head = enterEmpty ? tail.fenceStart : moved.head
+  if (extend && dir > 0) head = Math.max(head, renderedLinePrefix(state, state.doc.lineAt(head)))
+  if (start === range.head && head === moved.head) return false
+  const anchor = range.empty ? start : range.anchor
+  const target = extend ? EditorSelection.range(anchor, head) : EditorSelection.cursor(head, -dir)
+  view.dispatch({ selection: EditorSelection.create([target]), scrollIntoView: true, userEvent: 'select' })
+  return true
+}
+
+const horizontalNavigation = Prec.high(keymap.of(([1, -1] as const).flatMap(dir =>
+  [false, true].map(word => ({
+    key: (word ? 'Mod-' : '') + (dir > 0 ? 'ArrowRight' : 'ArrowLeft'),
+    mac: (word ? 'Alt-' : '') + (dir > 0 ? 'ArrowRight' : 'ArrowLeft'),
+    run: (view: EditorView) => horizontal(view, dir, false, word),
+    shift: (view: EditorView) => horizontal(view, dir, true, word),
+  })),
+)))
+
 const renderedPrefixAtoms = EditorView.atomicRanges.of(view => {
   const ranges = []
   let lastLine = 0
@@ -1992,16 +2056,26 @@ const renderedPrefixAtoms = EditorView.atomicRanges.of(view => {
 })
 
 // 原子区间不含换行：鼠标即使吸到较近的左端，也仍然在所点的那一行。
-const renderedPrefixSelection = EditorState.transactionFilter.of(tr => {
+const renderedSelection = EditorState.transactionFilter.of(tr => {
   if (tr.docChanged || !tr.selection || !tr.isUserEvent('select')) return tr
   const selection = tr.selection
   let changed = false
   const ranges = selection.ranges.map(range => {
     if (!range.empty) return range
-    const end = renderedLinePrefix(tr.startState, tr.startState.doc.lineAt(range.head))
-    if (range.head >= end) return range
+    // 进入块时可能刚从图表变回源码，或展开了空围栏。以落点处的新装饰为准。
+    const end = renderedLinePrefix(tr.state, tr.state.doc.lineAt(range.head))
+    let head = Math.max(end, range.head)
+    // CM 横向移动给光标带上贴边方向。只有单个有方向的落点需要归并。
+    // 其他命令也会派发 select（如 Delete 保留下一块并定位），没有方向时尊重指定偏移。
+    if (selection.ranges.length === 1 && tr.startState.selection.ranges.length === 1
+      && tr.annotation(Transaction.userEvent) === 'select'
+      && range.assoc !== 0 && range.goalColumn === undefined) {
+      head = markerEdge(tr.state, head, -1, true)
+      head = markerEdge(tr.state, head, 1, true)
+    }
+    if (head === range.head) return range
     changed = true
-    return relocateCursor(range, end, 1)
+    return relocateCursor(range, head, head > range.head ? 1 : -1)
   })
   return changed ? [tr, { sequential: true, selection: EditorSelection.create(ranges, selection.mainIndex) }] : tr
 })
@@ -2080,7 +2154,8 @@ export const livePreview: Extension = [
   livePreviewField,
   inlineMathAtomicRanges,
   renderedPrefixAtoms,
-  renderedPrefixSelection,
+  renderedSelection,
   inlineMathNavigation,
+  horizontalNavigation,
   parseRefresh,
 ]

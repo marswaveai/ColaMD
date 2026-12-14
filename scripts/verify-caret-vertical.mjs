@@ -1,74 +1,8 @@
 // 离屏真窗口按上下键，同时核对源码偏移、编辑器几何和实际绘制的光标。
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { assertBuildFresh } from './build-freshness.mjs'
-import { verifyWorkdir, stopVerifyApp } from './verify-workdir.mjs'
+import { withCaretEditor } from './caret-editor.mjs'
 
-assertBuildFresh()
-const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
-const { dir, udd } = verifyWorkdir('caret-vertical')
-const fixture = join(dir, '代码块.md')
-writeFileSync(fixture, '# 代码块\n\n测试正文。\n')
-const env = { ...process.env }
-delete env.ELECTRON_RUN_AS_NODE
-const port = 9397
-const app = spawn(join(ROOT, 'node_modules/.bin/electron'), [
-  join(ROOT, 'scripts/offscreen-window.cjs'), fixture, `--user-data-dir=${udd}`,
-  `--remote-debugging-port=${port}`,
-], { cwd: ROOT, env, stdio: 'ignore' })
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-let socket
-
-async function connect() {
-  let page
-  for (let i = 0; i < 150 && !page; i++) {
-    try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page') } catch {}
-    if (!page) await sleep(100)
-  }
-  assert.ok(page, 'Electron 窗口启动')
-  socket = new WebSocket(page.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', reject) })
-  let id = 0
-  const pending = new Map()
-  socket.addEventListener('message', event => {
-    const message = JSON.parse(event.data), entry = pending.get(message.id)
-    if (!entry) return
-    pending.delete(message.id)
-    clearTimeout(entry.timer)
-    message.error ? entry.reject(new Error(JSON.stringify(message.error))) : entry.resolve(message.result)
-  })
-  return (method, params = {}) => new Promise((resolve, reject) => {
-    const key = ++id
-    const timer = setTimeout(() => { pending.delete(key); reject(new Error(method + ' 超时')) }, 15000)
-    pending.set(key, { resolve, reject, timer })
-    socket.send(JSON.stringify({ id: key, method, params }))
-  })
-}
-
-try {
-  const send = await connect()
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
-    return result.result.value
-  }
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.querySelector('.cm-content')?.cmTile?.root?.view?.state.doc.toString().includes('测试正文。')")) break
-    await sleep(100)
-  }
-  await send('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await send('Emulation.setDeviceMetricsOverride', { width: 900, height: 1100, deviceScaleFactor: 1, mobile: false })
-  await evaluate("window.v=document.querySelector('.cm-content').cmTile.root.view;void 0")
-  const settle = async () => {
-    await evaluate('new Promise(r => { v.requestMeasure({ read() {}, write() { r() } }) })')
-    await sleep(40)
-  }
-  const reset = async (doc, head = 0) => {
-    await evaluate(`v.setState(v.state.constructor.create({doc:${JSON.stringify(doc)},selection:{anchor:${head}},extensions:v.state.config.base}));v.focus()`)
-    await settle()
-  }
+await withCaretEditor('caret-vertical', async ({ send, evaluate, reset, settle }) => {
   const snapshot = () => evaluate(`(() => {
     const r = v.state.selection.main, line = v.state.doc.lineAt(r.head)
     const c = v.coordsAtPos(r.head, r.assoc || 1)
@@ -166,8 +100,4 @@ try {
   await trip('文末短代码', a+'\n\n'+fence+'js\n}\n'+fence,4,1,[3,4,'临时'])
   await trip('文末短引用', a+'\n\n> 短',4,1,[3,'临时'])
   assert.deepEqual(failures, [])
-} finally {
-  socket?.close()
-  stopVerifyApp(udd)
-  app.kill()
-}
+})

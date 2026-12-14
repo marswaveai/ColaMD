@@ -28,6 +28,7 @@ const DROP_CLASSES = new Set([
   'cm-md-li-bullet',
   'cm-md-listmark',
   'cm-md-quotemark',
+  'code-copy-anchor',
   'code-copy-btn',
   'cm-md-jump-flash',
   // 光标所在的那一行会把 markdown 标记（`**`、`#`、`==` 等）露出来给人看，
