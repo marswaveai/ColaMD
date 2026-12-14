@@ -1300,9 +1300,9 @@ export const listInput: Extension = [
     { key: 'Shift-Tab', run: (view) => handleTab(view, -1) },
     { key: 'Home', run: (view) => moveRenderedLineStart(view, false) },
     { key: 'Shift-Home', run: (view) => moveRenderedLineStart(view, true) },
-    { key: 'Mod-ArrowLeft', run: (view) => moveRenderedLineStart(view, false) },
-    { key: 'Shift-Mod-ArrowLeft', run: (view) => moveRenderedLineStart(view, true) },
+    { mac: 'Cmd-ArrowLeft', run: (view) => moveRenderedLineStart(view, false) },
+    { mac: 'Shift-Cmd-ArrowLeft', run: (view) => moveRenderedLineStart(view, true) },
     { key: 'ArrowLeft', run: moveRenderedLeft },
-    { key: 'Alt-ArrowLeft', run: moveRenderedLeft },
+    { key: 'Ctrl-ArrowLeft', mac: 'Alt-ArrowLeft', run: moveRenderedLeft },
   ])),
 ]
