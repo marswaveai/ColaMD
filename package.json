@@ -31,6 +31,7 @@
     "verify:rename": "node scripts/verify-rename.mjs",
     "verify:links": "node scripts/verify-links.mjs",
     "verify:features": "node scripts/verify-features.mjs",
+    "verify:caret-vertical": "node scripts/verify-caret-vertical.mjs",
     "verify:list": "node scripts/verify-list-input.mjs",
     "verify:tables": "node scripts/verify-tables.mjs",
     "verify:table-caret": "node scripts/verify-table-caret.mjs",

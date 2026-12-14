@@ -40,6 +40,7 @@ function loadSource(path, extra = '') {
       const math = loadSource('src/renderer/editor/math-scan.ts')
       return { ...math, scanMath: (...args) => { mathScans++; return math.scanMath(...args) } }
     }
+    if (name === './vertical-cursor') return loadSource('src/renderer/editor/vertical-cursor.ts')
     if (name === './list-model') return loadSource('src/renderer/editor/list-model.ts')
     return require(name)
   }, exports)

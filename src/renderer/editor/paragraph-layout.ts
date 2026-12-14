@@ -5,6 +5,7 @@ import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
+import { relocateCursor, verticalGoal } from './vertical-cursor'
 import { countQuotes, parseListLine, QUOTE_PREFIX_RE } from './list-model'
 
 interface Block {
@@ -624,7 +625,7 @@ const visibleSelection = EditorState.transactionFilter.of(tr => {
       // 分隔画在上一段的行尾，End、点击行尾右侧都会落进来；按落点所在的视觉行取边界，
       // 不按移动方向猜，否则 End 会把光标送到下一段。隐藏的 # 则属于标题那一行。
       const sameLine = inParagraphSeparator(tr.state, range.head)
-      return EditorSelection.cursor(sameLine ? gap.from : gap.to, sameLine ? -1 : 1)
+      return relocateCursor(range, sameLine ? gap.from : gap.to, sameLine ? -1 : 1)
     }
     const previous = tr.changes.mapPos(tr.startState.selection.main.head)
     // 编辑后的落点没有视觉行可依，沿编辑方向；删除会把旧光标映到新落点，
@@ -781,8 +782,11 @@ function visibleVertical(view: EditorView, range: SelectionRange, forward: boole
   next = view.moveVertically(range, forward)): SelectionRange | null {
   const { cursorRanges } = view.state.field(paragraphLayoutField)
   const item = cursorRanges[firstEndingAtOrAfter(cursorRanges, next.head + (forward ? 0 : 1))]
-  // 没停在隐藏区间端点上就没有经过跳转。
-  if (!item || next.head !== (forward ? item.to : item.from)) return null
+  if (!item || next.head !== (forward ? item.to : item.from)) {
+    // 其它扩展的原子区间也会吞掉目标列。原地不动仍交给默认命令处理文首、文末。
+    if (next.goalColumn !== undefined || next.head === range.head) return null
+    return EditorSelection.cursor(next.head, next.assoc, next.bidiLevel ?? undefined, verticalGoal(view, range, forward ? 1 : -1))
+  }
   const start = view.coordsAtPos(range.head, range.assoc || 1)
   const landed = view.coordsAtPos(next.head, forward ? 1 : -1)
   const skipped = view.coordsAtPos(forward ? item.from : item.to, forward ? -1 : 1)
@@ -791,7 +795,7 @@ function visibleVertical(view: EditorView, range: SelectionRange, forward: boole
     ? skipped.top >= start.bottom && skipped.bottom <= landed.top
     : skipped.bottom <= start.top && skipped.top >= landed.bottom)
   // 目标列按 moveVertically 的算法记下，连续移动才不会往行首漂。
-  const goal = range.goalColumn ?? (start ? start.left - view.contentDOM.getBoundingClientRect().left : undefined)
+  const goal = next.goalColumn ?? verticalGoal(view, range, forward ? 1 : -1)
   return between
     ? EditorSelection.cursor(forward ? item.from : item.to, forward ? -1 : 1, undefined, goal)
     : EditorSelection.cursor(next.head, next.assoc, undefined, goal)
