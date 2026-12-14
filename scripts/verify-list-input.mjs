@@ -129,15 +129,69 @@ const VIEW = `(() => {
 // 光标位置一律用「某个片段的下标」算出来，写死数字在中文文档里对不上。
 const at = (doc, frag, offset = 0) => doc.indexOf(frag) + offset
 
+// 竖线标记按键前后的光标。保留空项标记后的空格，段间空行不带缩进。
+const listSplits = [
+  ['无序列表续行 1111末尾 回车一次', '- 1111|\n  2222', '- 1111\n- |2222'],
+  ['无序列表续行 1111末尾 回车两次', '- 1111|\n  2222', '- 1111\n- \n- |2222'],
+  ['无序列表续行 1111末尾 回车后退格', '- 1111|\n  2222', '- 1111\n\n  |2222'],
+  ['无序列表续行 1111中间 回车一次', '- 11|11\n  2222', '- 11\n- |11\n  2222'],
+  ['无序列表续行 1111中间 回车两次', '- 11|11\n  2222', '- 11\n- \n- |11\n  2222'],
+  ['无序列表续行 1111中间 回车后退格', '- 11|11\n  2222', '- 11\n\n  |11\n  2222'],
+  ['无序列表续行 2222开头 回车一次', '- 1111\n  |2222', '- 1111\n- |2222'],
+  ['无序列表续行 2222开头 回车两次', '- 1111\n  |2222', '- 1111\n- \n- |2222'],
+  ['无序列表续行 2222开头 回车后退格', '- 1111\n  |2222', '- 1111\n\n  |2222'],
+  ['无序列表续行 2222末尾 回车一次', '- 1111\n  2222|', '- 1111\n  2222\n- |'],
+  ['无序列表续行 2222末尾 回车两次', '- 1111\n  2222|', '- 1111\n  2222\n\n|'],
+  ['无序列表续行含下一项 1111末尾 回车一次', '- 1111|\n  2222\n- 3333', '- 1111\n- |2222\n- 3333'],
+  ['无序列表续行含下一项 1111末尾 回车两次', '- 1111|\n  2222\n- 3333', '- 1111\n- \n- |2222\n- 3333'],
+  ['无序列表续行含下一项 1111末尾 回车后退格', '- 1111|\n  2222\n- 3333', '- 1111\n\n  |2222\n\n- 3333'],
+  ['无序列表续行含下一项 1111中间 回车一次', '- 11|11\n  2222\n- 3333', '- 11\n- |11\n  2222\n- 3333'],
+  ['无序列表续行含下一项 1111中间 回车两次', '- 11|11\n  2222\n- 3333', '- 11\n- \n- |11\n  2222\n- 3333'],
+  ['无序列表续行含下一项 1111中间 回车后退格', '- 11|11\n  2222\n- 3333', '- 11\n\n  |11\n  2222\n\n- 3333'],
+  ['无序列表续行含下一项 2222开头 回车一次', '- 1111\n  |2222\n- 3333', '- 1111\n- |2222\n- 3333'],
+  ['无序列表续行含下一项 2222开头 回车两次', '- 1111\n  |2222\n- 3333', '- 1111\n- \n- |2222\n- 3333'],
+  ['无序列表续行含下一项 2222开头 回车后退格', '- 1111\n  |2222\n- 3333', '- 1111\n\n  |2222\n\n- 3333'],
+  ['有序列表续行 1111末尾 回车一次', '1. 1111|\n   2222', '1. 1111\n2. |2222'],
+  ['有序列表续行 1111末尾 回车两次', '1. 1111|\n   2222', '1. 1111\n2. \n3. |2222'],
+  ['有序列表续行 1111末尾 回车后退格', '1. 1111|\n   2222', '1. 1111\n\n   |2222'],
+  ['有序列表续行 1111中间 回车一次', '1. 11|11\n   2222', '1. 11\n2. |11\n   2222'],
+  ['有序列表续行 1111中间 回车两次', '1. 11|11\n   2222', '1. 11\n2. \n3. |11\n   2222'],
+  ['有序列表续行 1111中间 回车后退格', '1. 11|11\n   2222', '1. 11\n\n   |11\n   2222'],
+  ['有序列表续行 2222开头 回车一次', '1. 1111\n   |2222', '1. 1111\n2. |2222'],
+  ['有序列表续行 2222开头 回车两次', '1. 1111\n   |2222', '1. 1111\n2. \n3. |2222'],
+  ['有序列表续行 2222开头 回车后退格', '1. 1111\n   |2222', '1. 1111\n\n   |2222'],
+  ['引用里的列表 1111末尾 回车一次', '> - 1111|\n>   2222', '> - 1111\n> - |2222'],
+  ['引用里的列表 1111末尾 回车两次', '> - 1111|\n>   2222', '> - 1111\n> - \n> - |2222'],
+  ['引用里的列表 1111末尾 回车后退格', '> - 1111|\n>   2222', '> - 1111\n>\n>   |2222'],
+  ['引用里的列表 1111中间 回车一次', '> - 11|11\n>   2222', '> - 11\n> - |11\n>   2222'],
+  ['引用里的列表 1111中间 回车两次', '> - 11|11\n>   2222', '> - 11\n> - \n> - |11\n>   2222'],
+  ['引用里的列表 1111中间 回车后退格', '> - 11|11\n>   2222', '> - 11\n>\n>   |11\n>   2222'],
+  ['引用里的列表 2222开头 回车一次', '> - 1111\n>   |2222', '> - 1111\n> - |2222'],
+  ['引用里的列表 2222开头 回车两次', '> - 1111\n>   |2222', '> - 1111\n> - \n> - |2222'],
+  ['引用里的列表 2222开头 回车后退格', '> - 1111\n>   |2222', '> - 1111\n>\n>   |2222'],
+  ['列表已分段 1111末尾 回车一次', '- 1111|\n\n  2222', '- 1111\n\n- |\n\n  2222'],
+  ['列表已分段 1111末尾 回车两次', '- 1111|\n\n  2222', '- 1111\n\n- \n\n- |\n\n  2222'],
+  ['列表已分段 1111末尾 回车后退格', '- 1111|\n\n  2222', '- 1111\n\n  |\n\n  2222'],
+].map(([name, before, after]) => ({
+  name, doc: before.replace('|', ''), cursor: () => [before.indexOf('|')],
+  keys: name.endsWith('回车一次') ? ['Enter'] : ['Enter', name.endsWith('退格') ? 'Backspace' : 'Enter'],
+  expect: after.replace('|', ''), expectHead: () => after.indexOf('|')
+}))
+
 const scenarios = [
+  ...listSplits,
+  { name: '有序项进位带走续行并补足缩进', doc: '9. 甲乙\n   丙\n10. 丁', cursor: d => [at(d, '乙')], keys: ['Enter'],
+    expect: '9. 甲\n10. 乙\n    丙\n11. 丁', expectHead: d => at(d, '乙') },
+  { name: '有序项带后段连续拆分保持续号', doc: '1. 甲\n\n   乙', cursor: d => [at(d, '甲') + 1], keys: ['Enter', 'Enter'],
+    expect: '1. 甲\n\n2. \n\n3. \n\n   乙', expectHead: d => at(d, '3. ') + 3 },
   { name: '行尾回车续一条', doc: '- 甲\n- 乙', cursor: (d) => [d.indexOf('\n')], keys: ['Enter'], expect: '- 甲\n- \n- 乙', expectHead: (d) => at(d, '- \n- 乙') + 2 },
-  { name: '空条目回车退出列表', doc: '- 甲\n- ', cursor: (d) => [d.length], keys: ['Enter'], expect: '- 甲\n' },
+  { name: '空条目回车退出列表', doc: '- 甲\n- ', cursor: (d) => [d.length], keys: ['Enter'], expect: '- 甲\n\n' },
   // 光标在行中按回车是断句，断出来的仍然是两条列表项
   { name: '行中回车续标记', doc: '- 甲乙', cursor: (d) => [at(d, '乙')], keys: ['Enter'], expect: '- 甲\n- 乙', expectHead: (d) => at(d, '乙') },
   { name: '待办行尾回车续待办', doc: '- [ ] 甲', cursor: (d) => [d.length], keys: ['Enter'], expect: '- [ ] 甲\n- [ ] ' },
   { name: '有序行尾回车续下号', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. 甲\n2. ', expectHead: (d) => d.length },
   // 行首退格先拆这一行的结构，最后才轮到粘行；不能落成 `- 甲- 乙`
-  { name: '非首项行首退格拆标记成上一项续行而不是粘行', doc: '- 甲\n- 乙', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '- 甲\n  乙', expectHead: (d) => d.indexOf('乙') },
+  { name: '非首项行首退格拆标记成上一项续段而不是粘行', doc: '- 甲\n- 乙', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '- 甲\n\n  乙', expectHead: (d) => d.indexOf('乙') },
   { name: '普通段落前的列表行首退格拆标记', doc: '上文\n- 甲', cursor: (d) => [d.indexOf('\n') + 1], keys: ['Backspace'], expect: '上文\n甲' },
   { name: '缩进项行首退格先退一级', doc: '- 甲\n  - 乙', cursor: (d) => [at(d, '乙') - 2], keys: ['Backspace'], expect: '- 甲\n- 乙' },
   // 围栏里的 `- ` 是代码，不是列表
@@ -150,7 +204,7 @@ const scenarios = [
   { name: '删中间一条有序项补号', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙') - 3, at(d, '丙') - 3], keys: ['Backspace'], expect: '1. 甲\n2. 丙' },
   { name: '嵌套行尾回车保留缩进', doc: '  - 甲', cursor: (d) => [d.length], keys: ['Enter'], expect: '  - 甲\n  - ' },
   { name: '方框后打字不破坏语法', doc: '- [ ] 甲', cursor: (d) => [at(d, '甲')], type: 'X', expect: '- [ ] X甲' },
-  { name: '连按两次回车退出到空行', doc: '- 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '- 甲\n' },
+  { name: '连按两次回车退出到空行', doc: '- 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '- 甲\n\n' },
   { name: '首行行首退格不删内容', doc: '- 甲', cursor: () => [0], keys: ['Backspace'], observe: '- 甲' },
   { name: '空待办回车退出列表', doc: '- [ ] ', cursor: (d) => [d.length], keys: ['Enter'], expect: '' },
   // 两行列表中间插一条，下一条的序号跟着走
@@ -169,11 +223,11 @@ const scenarios = [
   { name: '三级列表首字前退格退成二级', doc: '- 甲\n  - 乙\n    - 丙', cursor: (d) => [at(d, '丙')], keys: ['Backspace'], expect: '- 甲\n  - 乙\n  - 丙', expectHead: (d) => at(d, '丙') },
   // 有序列表退格契约（2026-11-20 橘子拍板）：
   // 第一项首字前退格 -> 第一行取消列表格式，下方立刻变成 1. / 2. 且格式不丢；
-  // 非首项首字前退格 -> 有正文时保留为续行，空项去掉标记后留在原行。
+  // 非首项首字前退格 -> 有正文时保留为续段，空项去掉标记后留在原行。
   { name: '有序列表首项退格取消第一行格式且下方归 1.', doc: '1. 测试\n2. 测试\n3. ', cursor: (d) => [at(d, '测试')], keys: ['Backspace'], expect: '测试\n1. 测试\n2. ', expectHead: () => 0 },
   { name: '普通段落下方删掉整行 1. 下方立刻归 1.', doc: '测试\n1. 第一条\n2. 测试\n3. ', cursor: (d) => [at(d, '1. 第一条'), at(d, '2. 测试')], keys: ['Backspace'], expect: '测试\n1. 测试\n2. ' },
-  { name: '有序列表非首项首字前退格成上一项续行，后面的项续号', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '1. 甲\n   乙\n2. 丙', expectHead: (d) => at(d, '乙') },
-  { name: '两位序号非首项退格对齐上一项正文', doc: '9. 甲\n10. 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '9. 甲\n   乙', expectHead: (d) => at(d, '乙') },
+  { name: '有序列表非首项首字前退格成上一项续段，后面的项续号', doc: '1. 甲\n2. 乙\n3. 丙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '1. 甲\n\n   乙\n\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '两位序号非首项退格对齐上一项正文', doc: '9. 甲\n10. 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '9. 甲\n\n   乙', expectHead: (d) => at(d, '乙') },
   { name: '有序列表末尾空项退格后原地变成上一项的续段', doc: '1. 测试\n2. ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '1. 测试\n\n   ', expectHead: (d) => d.length },
   { name: '无序列表末尾空项退格后原地变成上一项的续段', doc: '- 甲\n- ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '- 甲\n\n  ', expectHead: (d) => d.length },
   { name: '两层引用中的空列表项退格保留引用和当前续段', doc: '> > 1. 甲\n> > 2. ', cursor: (d) => [d.length], keys: ['Backspace'], expect: '> > 1. 甲\n> >\n> >    ', expectHead: (d) => d.length },
@@ -183,7 +237,7 @@ const scenarios = [
     cursor: (d) => [d.indexOf('\n', d.indexOf('\n') + 1)],
     keys: ['Enter', ['KeyZ', process.platform === 'darwin' ? 4 : 2], ['KeyZ', process.platform === 'darwin' ? 12 : 10]],
     expect: '> - 甲\n>\n> \n>\n> >\n> >\n> 乙', expectHead: () => 10 },
-  { name: '段中回车拆项后退格成续行、再退格回顶格、Tab 回到正文下', doc: '1. 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Enter', 'Backspace', 'Backspace', 'Tab'], expect: '1. 甲\n   乙\n2. 丙', expectHead: (d) => at(d, '乙') },
+  { name: '段中回车拆项后退格成续段、再退格回顶格、Tab 回到正文下', doc: '1. 甲乙\n2. 丙', cursor: (d) => [at(d, '乙')], keys: ['Enter', 'Backspace', 'Backspace', 'Tab'], expect: '1. 甲\n   乙\n2. 丙', expectHead: (d) => at(d, '乙') },
   { name: '列表下隔空行的段落 Tab 对齐外层正文', doc: '1. 甲\n   - 乙\n\n丙', cursor: (d) => [at(d, '丙')], keys: ['Tab'], expect: '1. 甲\n   - 乙\n\n   丙', expectHead: (d) => at(d, '丙') },
   { name: '列表下隔空行的段落再按 Tab 对齐里层正文、不插制表符', doc: '1. 甲\n   - 乙\n\n丙', cursor: (d) => [at(d, '丙')], keys: ['Tab', 'Tab', 'Tab'], expect: '1. 甲\n   - 乙\n\n     丙', expectHead: (d) => at(d, '丙') },
   { name: '列表下隔空行的段落 Shift+Tab 逐级退回', doc: '1. 甲\n   - 乙\n\n     丙', cursor: (d) => [at(d, '丙')], keys: [['Tab', 8]], expect: '1. 甲\n   - 乙\n\n   丙', expectHead: (d) => at(d, '丙') },
@@ -257,8 +311,8 @@ const scenarios = [
   // 孤立空首项 `1. ` 按回车保留 1. 并续 2.；再按回车删除 2. 保留 1.（2026-11-20 橘子拍板）
   { name: '敲完 1. 空格直接回车保留 1. 并出 2.', doc: '1. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '1. \n2. ', expectHead: (d) => d.length },
   { name: '普通文字下方敲 1. 空格直接回车保留 1. 并出 2.', doc: '测试\n1. ', cursor: (d) => [d.length], keys: ['Enter'], expect: '测试\n1. \n2. ', expectHead: (d) => d.length },
-  { name: '1. 回车出 2. 后第二次回车删除 2. 保留 1.', doc: '1. ', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. \n', expectHead: (d) => d.length },
-  { name: '有内容项后连按两次回车退出列表', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. 甲\n', expectHead: (d) => d.length },
+  { name: '1. 回车出 2. 后第二次回车删除 2. 保留 1.', doc: '1. ', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. \n\n', expectHead: (d) => d.length },
+  { name: '有内容项后连按两次回车退出列表', doc: '1. 甲', cursor: (d) => [d.length], keys: ['Enter', 'Enter'], expect: '1. 甲\n\n', expectHead: (d) => d.length },
   // 隔着空行彼此独立，都从 1. 起算（2026-11-20 橘子拍板）
   { name: '隔着空行敲 1. 空格保持 1. 不跨空行联动', doc: '1. 甲\n2. 乙\n\n1.', cursor: (d) => [d.length], type: ' ', expect: '1. 甲\n2. 乙\n\n1. ', expectHead: (d) => d.length },
   // 两项之间只隔一行空行会被段落排版收成分隔，退出时补成三行、光标在中间那行（看得见的空段）。
@@ -383,9 +437,9 @@ const scenarios = [
   { name: 'Shift+Tab 标记同一行的引用是顶层项本身，去掉列表标记', doc: '- > 乙\n- 丙', cursor: (d) => [at(d, '乙') + 1], keys: [['Tab', 8]], expect: '> 乙\n\n- 丙' },
   { name: 'Shift+Tab 撤销一次回到原样', doc: '> 第一段\n>\n> 中间段\n>\n> 最后段', cursor: (d) => [at(d, '中间段')], keys: [['Tab', 8], ['KeyZ', 4]], expect: '> 第一段\n>\n> 中间段\n>\n> 最后段' },
   { name: '引用内二级列表首字前退格退回一级', doc: '> - 甲\n>   - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n> - 乙', expectHead: (d) => at(d, '乙') },
-  { name: '引用内一级列表首字前退格拆标记保留引用、对齐上一项正文', doc: '> - 甲\n> - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n>   乙', expectHead: (d) => at(d, '乙') },
+  { name: '引用内一级列表首字前退格拆标记保留引用、对齐上一项正文', doc: '> - 甲\n> - 乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'], expect: '> - 甲\n>\n>   乙', expectHead: (d) => at(d, '乙') },
   { name: '引用内待办方框后退格只拆框保留 > - ', doc: '> - [ ] 甲', cursor: (d) => [at(d, '甲')], keys: ['Backspace'], expect: '> - 甲', expectHead: (d) => at(d, '甲') },
-  { name: '引用内空列表项回车退回空引用行', doc: '> - 甲\n> - ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> - 甲\n> ' },
+  { name: '引用内空列表项回车退回空引用行', doc: '> - 甲\n> - ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> - 甲\n>\n> ' },
   { name: '空的第三层引用回车只退出一层', doc: '> > 甲\n> >\n> > > ', cursor: (d) => [d.length], keys: ['Enter'], expect: '> > 甲\n> >\n> > ', expectHead: (d) => d.length },
   { name: '紧排的嵌套引用回车只删内层标记', doc: '>>甲\n>>\n>> ', cursor: (d) => [d.length], keys: ['Enter'],
     expect: '>>甲\n>\n> ', expectHead: (d) => d.length },

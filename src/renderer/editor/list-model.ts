@@ -18,6 +18,9 @@ import { frontmatterRange } from './math-scan'
 /** 缩进后的容器续行仍在原列表项内，不需要重算序号。 */
 export const preserveListNumbering = Annotation.define<boolean>()
 
+/** 拆并列表项产生的段间空行不截断本次编辑的续号。 */
+export const continueNumbering = Annotation.define<{ line: number; start: number }>()
+
 /** 引用前缀：每层 `>` 最多吃掉后面紧跟的一个空格或制表符（与 live-preview hideMarker 对齐），其余空白归列表缩进。 */
 export const QUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)+/
 

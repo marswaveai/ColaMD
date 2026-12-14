@@ -1348,10 +1348,10 @@ async function checkTyping() {
     await insert('丙')
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('列表非首项行首退格成上一项续行，不把两行粘起来', (await docText()) === '- 甲\n- 乙\n  丙', JSON.stringify(await docText()))
+    check('列表非首项行首退格成上一项续段，不把两行粘起来', (await docText()) === '- 甲\n- 乙\n\n  丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 5. 有序列表：回车续号；非首项行首退格合并到上一行，首项行首退格取消格式且下面归 1.
+    // 5. 有序列表：回车续号；非首项行首退格合并为上一项续段，首项行首退格取消格式且下面归 1.
     await insert('1. 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('乙')
@@ -1360,29 +1360,28 @@ async function checkTyping() {
     check('有序列表回车自动续号', (await docText()) === '1. 甲\n2. 乙\n3. 丙', JSON.stringify(await docText()))
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表非首项行首退格成上一项续行', (await docText()) === '1. 甲\n2. 乙\n   丙', JSON.stringify(await docText()))
+    check('有序列表非首项行首退格成上一项续段', (await docText()) === '1. 甲\n2. 乙\n\n   丙', JSON.stringify(await docText()))
     await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙\n   丙', JSON.stringify(await docText()))
+    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙\n\n   丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 6. 空条目上再按一次回车：退出列表（官方命令默认会在空条目上方插一个空行，
-    //    Obsidian 与 Typora 都是直接退出，所以这里关掉了 nonTightLists）
+    // 6. 空条目上再按一次回车：退出列表，和后面的正文隔开。
     await insert('- 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await pressKey(renderer, 'Enter', 'Enter', 13)
-    check('空列表项上回车退出列表', (await docText()) === '- 甲\n', JSON.stringify(await docText()))
+    check('空列表项上回车退出列表', (await docText()) === '- 甲\n\n', JSON.stringify(await docText()))
     await insert('正文')
     const exitedClasses = await lineClasses()
-    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
+    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(exitedClasses)}`)
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('第二段')
     const nextParaClasses = await lineClasses()
     check('退出列表后继续回车仍然是普通段落',
-      (await docText()) === '- 甲\n正文\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '- 甲\n\n正文\n\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(nextParaClasses)}`)
     await clearDoc()
 
@@ -1397,11 +1396,11 @@ async function checkTyping() {
     await insert('1.')
     const pendingNumClasses = await lineClasses()
     check('敲 1. 尚未敲空格时不提前重排也不缩进',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(pendingNumClasses)}`)
     await insert(' 新表')
     check('隔了普通正文再起有序列表从 1. 开始',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(await lineClasses())}`)
     await clearDoc()
 

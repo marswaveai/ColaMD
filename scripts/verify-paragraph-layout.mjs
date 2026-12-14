@@ -874,7 +874,7 @@ try {
     check('紧凑列表不加段距', Math.abs(rows[1].top - rows[0].bottom) < 1)
   }
   check('引用多段导出仍是两段', (await (async () => { await reset('> 甲\n>\n> 乙'); return evaluate('window.__colamdExportDocumentHTML()') })()).includes('<blockquote><p>甲</p><p>乙</p></blockquote>'))
-  // 引用、列表项续段里回车新起一段；空段上回车退出引用。
+  // 引用里回车新起一段，列表里回车新起一项；空段上回车退出引用。
   const typeIn = textValue => send('Input.insertText', { text: textValue })
   for (const [name, doc, caret, keys, expected] of [
     ['引用中段回车新起一段', '> 甲\n>\n> 乙', 3, 1, '> 甲\n>\n> 新\n>\n> 乙'],
@@ -882,15 +882,18 @@ try {
     ['引用段中回车拆成两段', '> 甲乙', 3, 1, '> 甲\n>\n> 新乙'],
     ['引用空段回车退出引用', '> 甲', 3, 2, '> 甲\n\n新'],
     ['引用中间空段回车拆开引用', '> 甲\n>\n> 乙', 3, 2, '> 甲\n\n新\n\n> 乙'],
-    ['紧接下一项的续段一次回车新起空段', '- 甲\n\n  续段\n- 乙', 9, 1, '- 甲\n\n  续段\n\n  新\n- 乙'],
-    ['紧接下一项的续行一次回车新起空段', '- 甲\n  续行\n- 乙', 8, 1, '- 甲\n  续行\n\n  新\n- 乙'],
-    ['列表项续段回车新起一段', '- 甲\n\n  乙', 8, 1, '- 甲\n\n  乙\n\n  新'],
+    ['紧接下一项的续段一次回车新起空项', '- 甲\n\n  续段\n- 乙', 9, 1, '- 甲\n\n  续段\n\n- 新\n- 乙'],
+    ['紧接下一项的续行一次回车新起空项', '- 甲\n  续行\n- 乙', 8, 1, '- 甲\n  续行\n- 新\n- 乙'],
+    ['列表项续段回车新起一项', '- 甲\n\n  乙', 8, 1, '- 甲\n\n  乙\n\n- 新'],
   ]) {
     await reset(doc, caret)
     for (let i = 0; i < keys; i++) await key('Enter')
     // 段中回车是把后半段带到新段，光标所在行有字，不会有空段。
     const rows = await metrics(), split = doc.slice(caret).trim() !== '' && !doc.slice(caret).startsWith('\n')
-    check(name + (split ? '：拆开后没有空行' : '：回车后空段看得见且只有一行'), rows.filter(row => row.blank).length, split ? 0 : 1)
+    if (doc.startsWith('- ')) {
+      const pos = expected.indexOf('新')
+      check(name + '：光标在可见的新项里', [await head(), await evaluate(`v.coordsAtPos(${pos}).top > v.coordsAtPos(${caret}).top`)], [pos, true])
+    } else check(name + (split ? '：拆开后没有空行' : '：回车后空段看得见且只有一行'), rows.filter(row => row.blank).length, split ? 0 : 1)
     await typeIn('新')
     check(name, await text(), expected)
   }
@@ -918,8 +921,7 @@ try {
     await key('Enter')
     check('退出列表留下的空段按一次回车再新起一段', (await metrics()).filter(row => row.blank).length, 2)
 
-    await reset('- 甲\n\n  续段\n- 乙', 9)
-    await key('Enter')
+    await reset('- 甲\n\n  续段\n\n  \n- 乙', 13)
     await key('ArrowUp')
     await key('ArrowDown')
     check('列表里新起的空续段可用方向键回到', await head(), 13)
@@ -939,8 +941,12 @@ try {
     await reset(doc, caret)
     await key('Enter')
     await key('Backspace')
-    check(`${name}回车后退格回到原文`, await text(), doc)
-    check(`${name}回车后退格光标回到原处`, await evaluate('v.state.selection.main.head'), caret)
+    if (name === '列表项续段') {
+      check('新项退格成为上一项的空续段', [await text(), await head()], ['- 丙\n\n  甲\n\n  \n\n  乙', 12])
+      await key('Backspace')
+    }
+    check(`${name}退出空段回到原文`, await text(), doc)
+    check(`${name}退出空段光标回到原处`, await evaluate('v.state.selection.main.head'), caret)
     await key('Backspace')
     check(`${name}回车后连按退格不拆开容器`, !/(^|\n)>>/.test(await text()) && (await text()).endsWith(doc.slice(caret)))
   }

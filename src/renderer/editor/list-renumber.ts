@@ -16,6 +16,7 @@ import type { Tree } from '@lezer/common'
 import {
   QUOTE_PREFIX_RE,
   adjustLeadEdit,
+  continueNumbering,
   expandIndent,
   frontmatterEnd,
   isExcludedLine,
@@ -92,7 +93,10 @@ export function createRenumberLists(parser: MarkdownParser): Extension {
     for (const block of newBlocks) {
       // 按出现顺序（自顶向下）处理各组，确保父项先确定新宽度与追加缩进，再保护子项
       for (const group of block.orderedGroups) {
-        const plan = decideGroupRenumber(group, oldRefByNewLine)
+        const continuation = tr.annotation(continueNumbering)
+        const plan = continuation?.line === group.items[0].lineNumber
+          ? { run: true, start: continuation.start }
+          : decideGroupRenumber(group, oldRefByNewLine)
         if (!plan.run) continue
 
         const start = plan.start
