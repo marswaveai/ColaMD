@@ -313,6 +313,48 @@ try {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers, windowsVirtualKeyCode })
     await sleep(30)
   }
+  // 竖线标记光标。每行依次为初始状态、回车、两次回车、回车后退格。
+  const paragraphCases = [
+    ['1111|\n2222', '1111\n\n|2222', '1111\n\n\n\n|2222', '1111|2222'],
+    ['11|11\n2222', '11\n\n|11\n2222', '11\n\n\n\n|11\n2222', '11|11\n2222'],
+    ['1111\n|2222', '1111\n\n|2222', '1111\n\n\n\n|2222', '1111|2222'],
+    ['> 1111|\n> 2222', '> 1111\n>\n> |2222', '> 1111\n>\n> \n>\n> |2222', '> 1111|2222'],
+    ['> 11|11\n> 2222', '> 11\n>\n> |11\n> 2222', '> 11\n>\n> \n>\n> |11\n> 2222', '> 11|11\n> 2222'],
+    ['> 1111\n> |2222', '> 1111\n>\n> |2222', '> 1111\n>\n> \n>\n> |2222', '> 1111|2222'],
+    ['> 1111\n> 2222|', '> 1111\n> 2222\n>\n> |', '> 1111\n> 2222\n\n|'],
+    ['> > 1111|\n> > 2222', '> > 1111\n> >\n> > |2222', '> > 1111\n> >\n> > \n> >\n> > |2222', '> > 1111|2222'],
+    ['> > 11|11\n> > 2222', '> > 11\n> >\n> > |11\n> > 2222', '> > 11\n> >\n> > \n> >\n> > |11\n> > 2222', '> > 11|11\n> > 2222'],
+    ['> > 1111\n> > |2222', '> > 1111\n> >\n> > |2222', '> > 1111\n> >\n> > \n> >\n> > |2222', '> > 1111|2222'],
+    ['> 0000\n>\n> > 1111|\n> > 2222', '> 0000\n>\n> > 1111\n> >\n> > |2222', '> 0000\n>\n> > 1111\n> >\n> > \n> >\n> > |2222', '> 0000\n>\n> > 1111|2222'],
+    ['> 0000\n>\n> > 11|11\n> > 2222', '> 0000\n>\n> > 11\n> >\n> > |11\n> > 2222', '> 0000\n>\n> > 11\n> >\n> > \n> >\n> > |11\n> > 2222', '> 0000\n>\n> > 11|11\n> > 2222'],
+    ['> 0000\n>\n> > 1111\n> > |2222', '> 0000\n>\n> > 1111\n> >\n> > |2222', '> 0000\n>\n> > 1111\n> >\n> > \n> >\n> > |2222', '> 0000\n>\n> > 1111|2222'],
+    ['- 0000\n\n  > 1111|\n  > 2222', '- 0000\n\n  > 1111\n  >\n  > |2222', '- 0000\n\n  > 1111\n  >\n  > \n  >\n  > |2222', '- 0000\n\n  > 1111|2222'],
+    ['- 0000\n\n  > 11|11\n  > 2222', '- 0000\n\n  > 11\n  >\n  > |11\n  > 2222', '- 0000\n\n  > 11\n  >\n  > \n  >\n  > |11\n  > 2222', '- 0000\n\n  > 11|11\n  > 2222'],
+    ['- 0000\n\n  > 1111\n  > |2222', '- 0000\n\n  > 1111\n  >\n  > |2222', '- 0000\n\n  > 1111\n  >\n  > \n  >\n  > |2222', '- 0000\n\n  > 1111|2222'],
+    ['1111|\n\n2222', '1111\n\n|\n\n2222', '1111\n\n\n\n|\n\n2222', '1111|\n\n2222'],
+    ['> 1111|\n>\n> 2222', '> 1111\n>\n> |\n>\n> 2222', '> 1111\n\n|\n\n> 2222', '> 1111|\n>\n> 2222'],
+  ]
+  const actions = [['Enter'], ['Enter', 'Enter'], ['Enter', 'Backspace']]
+  const differences = []
+  for (const [before, ...results] of paragraphCases) {
+    for (const [index, expected] of results.entries()) {
+      await reset(before.replace('|', ''), before.indexOf('|'))
+      for (const code of actions[index]) await key(code)
+      const doc = await text()
+      const pos = await head()
+      const actual = doc.slice(0, pos) + '|' + doc.slice(pos)
+      if (actual !== expected) differences.push({ before, keys: actions[index], expected, actual })
+    }
+  }
+  console.log('段落拆分与合并', paragraphCases.reduce((sum, row) => sum + row.length - 1, 0), '项，差异', differences.length)
+  check('段落拆分与合并的原文和光标', differences, [])
+
+  for (const continuation of ['乙', '> 乙']) {
+    await reset('> > 甲\n' + continuation, 5)
+    await key('Enter')
+    check('拆开懒续行保留引用层级 ' + continuation, [await text(), await head()], ['> > 甲\n> >\n> > 乙', 14])
+  }
+
   const metrics = () => evaluate(`[...v.contentDOM.querySelectorAll(':scope > .cm-line')].map(el=>{
     const rect=el.getBoundingClientRect(),s=getComputedStyle(el);
     return {text:el.textContent,top:rect.top+parseFloat(s.paddingTop),

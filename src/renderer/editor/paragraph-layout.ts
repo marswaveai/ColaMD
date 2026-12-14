@@ -5,7 +5,7 @@ import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
-import { parseListLine } from './list-model'
+import { countQuotes, parseListLine, QUOTE_PREFIX_RE } from './list-model'
 
 interface Block {
   from: number
@@ -669,11 +669,49 @@ function prosePosition(state: EditorState, pos: number): boolean {
     && (!after || /^[\s]*$/.test(state.doc.sliceString(pos, after.from)))
 }
 
+// 同一段里，上一行末尾和续行正文开头是同一个拆分点。
+// 只替换软换行和续行前缀。已有分隔、硬换行、列表项仍由各自的命令处理。
+function softBreakAt(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos)
+  const number = pos === line.to ? line.number + 1 : line.number
+  if (number <= 1 || number > state.doc.lines) return null
+  const next = state.doc.line(number)
+  const prefix = QUOTE_PREFIX_RE.exec(next.text)?.[0] ?? ''
+  const to = next.from + prefix.length
+  if (pos !== line.to && pos !== to) return null
+
+  const from = next.from - 1
+  if (hiddenRangeAt(state, next.from) || state.field(paragraphLayoutField).protected
+    .some(range => from >= range.from && from < range.to)) return null
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, -1)
+  while (node && node.name !== 'Paragraph') {
+    if (node.name === 'HardBreak') return null
+    node = node.parent
+  }
+  if (!node || node.to <= to) return null
+  if (node.parent?.name === 'Document' && !prefix) return { from, to, insert: '\n\n' }
+  if (node.parent?.name !== 'Blockquote') return null
+
+  // 懒续行可以省掉部分或全部引用标记，拆开后要保留原段的引用层级。
+  const first = QUOTE_PREFIX_RE.exec(state.doc.lineAt(node.from).text)?.[0] ?? ''
+  const lead = countQuotes(first) > countQuotes(prefix) ? first : prefix
+  if (!lead) return null
+  return { from, to, insert: `\n${lead.trimEnd()}\n${lead}` }
+}
+
 function newParagraph(view: EditorView): boolean {
   const { state } = view
   const range = state.selection.main
-  if (view.composing || state.readOnly || state.selection.ranges.length !== 1
-    || !prosePosition(state, range.from) || !prosePosition(state, range.to)) return false
+  if (view.composing || state.readOnly || state.selection.ranges.length !== 1) return false
+  const split = range.empty && softBreakAt(state, range.head)
+  if (split) {
+    view.dispatch({
+      changes: split, selection: { anchor: split.from + split.insert.length },
+      userEvent: 'input', scrollIntoView: true,
+    })
+    return true
+  }
+  if (!prosePosition(state, range.from) || !prosePosition(state, range.to)) return false
   const heading = range.empty && state.field(paragraphLayoutField).blocks.find(block =>
     block.heading && range.head === block.contentFrom)
   view.dispatch(state.update({
