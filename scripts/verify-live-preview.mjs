@@ -117,17 +117,20 @@ check('真实懒解析推进派发刷新并补全尾部装饰', () => {
 })
 
 const fixtures = [
-  ['普通正文 **加粗**', [], 0, 0],
-  ['$x$ 与 $$y$$', ['x', 'y'], 0, 1],
-  ['\\(x^2\\) 与 \\[y^2\\]', ['x^2', 'y^2'], 0, 1],
-  ['前文\n\n$$\nx^2\n$$\n\n后文', ['\nx^2\n'], 0, 1],
-  ['前文\n\n\\[y^2\\]\n\n后文', ['y^2'], 0, 1],
-  ['==高亮==', [], 1, 1],
-  ['`$x$ \\(y\\) \\[z\\] ==代码==`', [], 0, 1],
-  ['```md\n$x$ \\(y\\) \\[z\\] ==代码==\n```', [], 0, 1],
-  ['---\ntitle: $x$ ==属性==\n---\n\n$x$ ==正文==', ['x'], 1, 1],
-  ['\\$字面美元 与 \\path 和单个 =', [], 0, 1],
-  ['`$code$` 与 $x$ 和 `==代码==` 与 ==正文==', ['x'], 1, 1],
+  ['普通正文 **加粗**', [], [], 0],
+  ['$x$ 与 $$y$$', ['x', 'y'], [], 1],
+  ['\\(x^2\\) 与 \\[y^2\\]', ['x^2', 'y^2'], [], 1],
+  ['前文\n\n$$\nx^2\n$$\n\n后文', ['\nx^2\n'], [], 1],
+  ['前文\n\n\\[y^2\\]\n\n后文', ['y^2'], [], 1],
+  ['==高亮==', [], ['高亮'], 1],
+  ['==a====b==', [], [], 1],
+  ['==a== ==b==', [], ['a', 'b'], 1],
+  ['前==a==中==b==后', [], ['a', 'b'], 1],
+  ['`$x$ \\(y\\) \\[z\\] ==代码==`', [], [], 1],
+  ['```md\n$x$ \\(y\\) \\[z\\] ==代码==\n```', [], [], 1],
+  ['---\ntitle: $x$ ==属性==\n---\n\n$x$ ==正文==', ['x'], ['正文'], 1],
+  ['\\$字面美元 与 \\path 和单个 =', [], [], 1],
+  ['`$code$` 与 $x$ 和 `==代码==` 与 ==正文==', ['x'], ['正文'], 1],
 ]
 for (const [doc, math, highlights, excluded] of fixtures) {
   check('公式/高亮渲染及排除区：' + JSON.stringify(doc), () => {
@@ -141,7 +144,7 @@ for (const [doc, math, highlights, excluded] of fixtures) {
       if (spec.class === 'cm-md-highlight') marked.push(doc.slice(c.from, c.to))
     }
     assert.deepEqual(actual, math)
-    assert.equal(marked.length, highlights)
+    assert.deepEqual(marked, highlights)
     assert.equal(exclusions, excluded, '每次构建最多扫描一次排除区')
     assert.equal(scans, /[$\\]/.test(doc) ? 1 : 0, '无公式定界符跳过公式扫描')
   })
