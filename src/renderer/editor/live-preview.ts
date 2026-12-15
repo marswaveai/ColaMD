@@ -548,6 +548,9 @@ class MathWidget extends WidgetType {
  * list-renumber.ts 把序号写回文件，不是靠画出来的假数字）。
  */
 class ListBulletWidget extends WidgetType {
+  // 每次重建装饰都会新建圆点；不认同类为相等，CodeMirror 会把整篇的列表行都当成变了，
+  // 重画 DOM，视口外的行还会丢掉量好的高度改用估算，上方内容整体移位。
+  eq(other: WidgetType): boolean { return other instanceof ListBulletWidget }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
     span.className = 'cm-md-li-bullet'
@@ -1281,11 +1284,8 @@ function collectBlocks(
   iterateContent(state, front, (node) => {
     switch (node.name) {
       case 'Blockquote': {
-        // Lezer 的块终点可能停在最后一段正文；显式空引用行仍属于这个块，
-        // 尤其是刚按 Enter 补出的 `> `。不把下一条普通空行算进引用。
-        let end = state.doc.lineAt(node.to).number
-        while (end < state.doc.lines && /^[ \t]*(?:>[ \t]*)+$/.test(state.doc.line(end + 1).text)) end++
-        pushBlockLines(state, node.from, state.doc.line(end).to, 'cm-md-blockquote', ranges)
+        // 空引用行已有自己的语法归属，相邻容器按各自的范围绘制。
+        pushBlockLines(state, node.from, node.to, 'cm-md-blockquote', ranges)
         break
       }
       case 'HorizontalRule': {

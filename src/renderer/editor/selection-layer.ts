@@ -13,6 +13,7 @@
 
 import { EditorSelection, type Extension, type SelectionRange } from '@codemirror/state'
 import { Direction, EditorView, RectangleMarker, drawSelection, layer } from '@codemirror/view'
+import { inParagraphSeparator } from './paragraph-layout'
 
 const SPECIAL_BLOCK_SELECTOR = '.cm-md-table-widget, .cm-md-mermaid, .cm-md-math-block, .cm-md-html-block'
 
@@ -61,7 +62,6 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
   const baseTop = scrollRect.top - view.scrollDOM.scrollTop * scaleY
 
   const markers: RectangleMarker[] = []
-  let prevLineEl: HTMLElement | null = null
 
   for (let ln = firstLineNum; ln <= lastLineNum; ln++) {
     const line = doc.line(ln)
@@ -72,18 +72,30 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
     // 不在这一行画任何色带，避免缩进行左侧冒出一块多余的空白选区。
     if (ln > firstLineNum && segTo === line.from) continue
 
+    // 折叠进上一段的源码行可能还带有引用标记或缩进，不单独画选区。
+    if (inParagraphSeparator(view.state, line.from)) continue
     const lineEl = lineElementAt(view, segFrom)
     if (!lineEl) continue
-
-    // 段落分隔装饰把空行折叠进了上一段的 .cm-line，不重复绘制。
-    if (line.length === 0 && lineEl === prevLineEl) continue
-    prevLineEl = lineEl
 
     const lineRect = lineEl.getBoundingClientRect()
     if (lineRect.height <= 0) continue
 
-    // 表格行与块级 widget（图表、块公式、HTML 块）仍交给官方按段绘制，但范围已裁到本行。
-    if (lineEl.classList.contains('cm-md-table-row') || lineEl.querySelector(SPECIAL_BLOCK_SELECTOR)) {
+    // 双向文字两端可能反序，且隐藏定界符的坐标可能在整个词的另一侧。
+    // 直接取浏览器实际排出的字形片段。表格各列独立折行，也不能用整行宽度推算。
+    const table = lineEl.classList.contains('cm-md-table-row')
+    if (segFrom < segTo && (table || view.bidiSpans(line).some(span => span.dir === Direction.RTL))) {
+      const start = view.domAtPos(segFrom, 1), end = view.domAtPos(segTo, -1)
+      const dom = document.createRange()
+      dom.setStart(start.node, start.offset)
+      dom.setEnd(end.node, end.offset)
+      for (const rect of dom.getClientRects()) {
+        const piece = makePiece(rect.left, rect.top, rect.right, rect.bottom, baseLeft, baseTop)
+        if (piece) markers.push(piece)
+      }
+      continue
+    }
+
+    if (lineEl.querySelector(SPECIAL_BLOCK_SELECTOR)) {
       const sub = EditorSelection.range(segFrom, segTo)
       if (!sub.empty) {
         markers.push(...RectangleMarker.forRange(view, 'cm-selectionBackground', sub))

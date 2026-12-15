@@ -7,6 +7,7 @@ import { frontmatterRange, scanMath } from './math-scan'
 import { isChinese } from '../ui-language'
 import { decorationsRefreshEffect, linkTextRange, livePreviewField } from './live-preview'
 import { unpairedBackticks, tableCodeSpans, tablePipes } from '../../shared/markdown-tables'
+import { relocateCursor, verticalGoal } from './vertical-cursor'
 import { markdownParser } from './state'
 import { hiddenRangeAt, moveVerticallyVisible } from './paragraph-layout'
 
@@ -213,6 +214,7 @@ interface TableParagraph {
   side: -1 | 1
   gap: string
   returnTo: number
+  returnCursor?: SelectionRange
   /** 引用边界落点继续向外导航时也收起。 */
   dismissOutward?: boolean
 }
@@ -864,7 +866,11 @@ const tableParagraph = StateField.define<{ paragraph: TableParagraph | null; dec
   create: () => ({ paragraph: null, decorations: Decoration.none }),
   update(value, tr) {
     const effect = tr.effects.find(effect => effect.is(setTableParagraph))
-    const paragraph = effect ? effect.value : tr.docChanged || tr.selection && !tr.annotation(tableGeometryUpdate) ? null : value.paragraph
+    // 临时输入框接管焦点时保存原光标，返回短行后继续上下移动仍沿用原列。
+    let paragraph = effect ? effect.value : tr.docChanged || tr.selection && !tr.annotation(tableGeometryUpdate) ? null : value.paragraph
+    if (effect && paragraph && !tr.docChanged && tr.startState.selection.main.empty) {
+      paragraph = { ...paragraph, returnCursor: tr.startState.selection.main }
+    }
     if (paragraph === value.paragraph && !tr.reconfigured) return value
     return {
       paragraph,
@@ -971,7 +977,9 @@ function returnFromParagraph(view: EditorView, direction: number): boolean {
   const paragraph = pendingParagraph(view.state)
   if (!paragraph) return false
   if (!direction || direction === -paragraph.side || paragraph.dismissOutward) {
-    view.dispatch({ selection: { anchor: paragraph.returnTo }, effects: setTableParagraph.of(null), userEvent: 'select', scrollIntoView: true })
+    const selection = paragraph.returnCursor
+      ? EditorSelection.create([relocateCursor(paragraph.returnCursor, paragraph.returnTo)]) : { anchor: paragraph.returnTo }
+    view.dispatch({ selection, effects: setTableParagraph.of(null), userEvent: 'select', scrollIntoView: true })
     view.focus()
   }
   return true
@@ -1159,7 +1167,7 @@ function exitTable(state: EditorState, from: number, to: number, direction: numb
       if (!hidden) {
         const head = vertical && doc.lineAt(vertical.head).number === number
           ? Math.max(start, Math.min(end, vertical.head)) : anchor
-        return { selection: EditorSelection.create([EditorSelection.cursor(head, direction, undefined, vertical?.goalColumn)]) }
+        return { selection: EditorSelection.create([vertical ? relocateCursor(vertical, head, direction) : EditorSelection.cursor(head, direction)]) }
       }
       const edge = doc.lineAt(direction < 0 ? hidden.from : hidden.to).number
       if ((edge - number) * direction > 0) { number = edge; continue }
@@ -1625,6 +1633,26 @@ function moveAcrossCell(view: EditorView, direction: number, extend = false): bo
   return true
 }
 
+// CM 在编辑器左右边缘探测视觉行首尾。表格每列独立折行，探测范围必须限制在当前格内。
+function moveCellBoundary(view: EditorView, end: boolean, extend: boolean): boolean {
+  if (view.state.selection.ranges.length !== 1) return false
+  const current = currentCell(view.state)
+  if (!current?.cell) return false
+  const range = view.state.selection.main
+  const caret = view.coordsAtPos(range.head, range.assoc || 1)
+  const element = view.contentDOM.querySelector<HTMLElement>(
+    `${tableDOMSelector(view.state, current.table.from)} [data-table-row="${current.row}"] .cm-md-table-cell[data-column="${current.column}"]`)
+  if (!caret || !element) return false
+  const box = element.getBoundingClientRect()
+  const point = cellAtPoint(view, { clientX: end ? box.right - 2 : box.left + 2, clientY: (caret.top + caret.bottom) / 2 })
+  if (!point || point.from !== current.cell.start) return false
+  const assoc = end ? -1 : 1
+  const target = extend ? EditorSelection.range(range.anchor, point.pos, undefined, undefined, assoc)
+    : EditorSelection.cursor(point.pos, assoc)
+  view.dispatch({ selection: EditorSelection.create([target]), scrollIntoView: true, userEvent: 'select' })
+  return true
+}
+
 function cellAtPoint(view: EditorView, event: Pick<MouseEvent, 'clientX' | 'clientY'>) {
   const element = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('.cm-md-table-cell')
   const row = element?.closest<HTMLElement>('.cm-md-table-row')
@@ -1667,14 +1695,12 @@ function navigationSeparator(state: EditorState, line: Line): boolean {
 
 /** 公开几何移动先尊重其它扩展的 atomic 跳过，再对实际落到的分隔继续移动。 */
 function movePastSeparators(view: EditorView, range: SelectionRange, direction: 1 | -1, moved = moveVerticallyVisible(view, range, direction > 0)): SelectionRange {
-  const caret = view.coordsAtPos(range.head, range.assoc || direction)
-  const goal = range.goalColumn ?? (caret ? caret.left - view.contentDOM.getBoundingClientRect().left : undefined)
   while (navigationSeparator(view.state, view.state.doc.lineAt(moved.head))) {
-    const next = moveVerticallyVisible(view, EditorSelection.cursor(moved.head, direction, undefined, goal), direction > 0)
+    const next = moveVerticallyVisible(view, relocateCursor(moved, moved.head, direction), direction > 0)
     if (direction > 0 ? next.head <= moved.head : next.head >= moved.head) break
     moved = next
   }
-  return EditorSelection.cursor(moved.head, moved.assoc, undefined, goal)
+  return moved
 }
 
 function moveVertical(view: EditorView, direction: 1 | -1, extend = false): boolean {
@@ -1704,7 +1730,7 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
     const start = editableLine(view.state, line)?.from ?? line.from
     const skipped = moved.head !== native.head
     if (skipped || (start > line.from && moved.head < start)) {
-      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(Math.max(start, moved.head), 1, undefined, moved.goalColumn)]), userEvent: 'select', scrollIntoView: true })
+      view.dispatch({ selection: EditorSelection.create([relocateCursor(moved, Math.max(start, moved.head), moved.head < start ? 1 : moved.assoc)]), userEvent: 'select', scrollIntoView: true })
       return true
     }
     return false
@@ -1712,14 +1738,14 @@ function moveVertical(view: EditorView, direction: 1 | -1, extend = false): bool
   const { table, row, column, cell } = current
   const range = view.state.selection.main
   const caret = view.coordsAtPos(range.head, range.assoc || 1)
-  const goal = range.goalColumn ?? (caret ? caret.left - view.contentDOM.getBoundingClientRect().left : undefined)
+  const goal = verticalGoal(view, range, direction)
   const edge = cell && view.coordsAtPos(direction < 0 ? cell.start : cell.end, direction < 0 ? 1 : -1)
   const element = (r: number) => view.contentDOM.querySelector<HTMLElement>(`${tableDOMSelector(view.state, table.from)} [data-table-row="${r}"] [data-column="${column}"]`)
   const own = element(row)
   const lineHeight = own ? Number.parseFloat(getComputedStyle(own).lineHeight) : 0
   let pos: number | null = null
   if (caret && edge && (direction < 0 ? caret.top > edge.top + lineHeight / 2 : caret.top < edge.top - lineHeight / 2)) {
-    const point = cellAtPoint(view, { clientX: caret.left, clientY: (caret.top + caret.bottom) / 2 + direction * lineHeight })
+    const point = cellAtPoint(view, { clientX: goal === undefined ? caret.left : view.contentDOM.getBoundingClientRect().left + goal, clientY: (caret.top + caret.bottom) / 2 + direction * lineHeight })
     if (point && cell && point.pos >= cell.start && point.pos <= cell.end) pos = point.pos
   }
   if (pos === null || pos === range.head) {
@@ -1934,7 +1960,7 @@ export const tableEditing = [
     }
     const assoc = (range.empty ? cellAssoc(cell, head, mapped ? undefined : tr.state) : 0) || range.assoc
     if (head === range.head && assoc === range.assoc) return tr
-    const next = range.empty ? EditorSelection.cursor(head, assoc, range.bidiLevel ?? undefined, range.goalColumn) : EditorSelection.range(range.anchor, head, range.goalColumn, range.bidiLevel ?? undefined, assoc)
+    const next = range.empty ? relocateCursor(range, head, assoc) : EditorSelection.range(range.anchor, head, range.goalColumn, range.bidiLevel ?? undefined, assoc)
     return [tr, { selection: tr.newSelection.replaceRange(next), sequential: true }]
   }),
   EditorState.changeFilter.of(tr => {
@@ -2066,6 +2092,10 @@ export const tableEditing = [
     { mac: 'Alt-Delete', win: 'Ctrl-Delete', linux: 'Ctrl-Delete', run: view => deleteAtBoundary(view, 1) },
     { mac: 'Mod-Backspace', run: view => deleteToCellEdge(view, -1) },
     { mac: 'Mod-Delete', run: view => deleteToCellEdge(view, 1) },
+    { key: 'Home', run: view => moveCellBoundary(view, false, false), shift: view => moveCellBoundary(view, false, true) },
+    { key: 'End', run: view => moveCellBoundary(view, true, false), shift: view => moveCellBoundary(view, true, true) },
+    { mac: 'Cmd-ArrowLeft', run: view => moveCellBoundary(view, false, false), shift: view => moveCellBoundary(view, false, true) },
+    { mac: 'Cmd-ArrowRight', run: view => moveCellBoundary(view, true, false), shift: view => moveCellBoundary(view, true, true) },
     { key: 'ArrowLeft', run: view => moveAcrossCell(view, -1) },
     { key: 'ArrowRight', run: view => moveAcrossCell(view, 1) },
     { key: 'Shift-ArrowLeft', run: view => moveAcrossCell(view, -1, true) },
