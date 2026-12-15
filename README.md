@@ -115,6 +115,7 @@ ColaMD will keep growing as a focused, free Markdown editor:
 - v2.0.4: PDF export no longer captures app overlays, undo can no longer cross documents, rich-text copy no longer adds blank lines in chat apps, source mode no longer overflows with the file panel open, a reveal-in-file-manager action next to the document title, and the heuristic agent activity dot removed
 - v2.0.3: Find & replace, UI language switch, large-document source-mode fallback, update download progress with retry, and differential (blockmap) updates
 - v2.8.4: Faster editing, search and word counts for long documents, outline tracking while scrolling, reliable slide breaks in exported PDFs, and fixes for table input and export.
+- v2.8.5 brings faster editing in long lists and block quotes, more predictable paragraph breaks and table navigation, and less white flash when opening a window with a built-in theme.
 - Future: More themes, editor integrations, and smoother Markdown workflows
 
 ## License
