@@ -1,0 +1,260 @@
+/* ColaMD for iOS: what the phone needs on top of the desktop theme CSS.
+ *
+ * Everything here is scoped to body.ios-shell so it can never leak into the
+ * desktop or web builds, and every colour still comes from the theme variables.
+ *
+ * The four WebKit traps this file closes (CARBON-PLAN §2):
+ *   1. The soft keyboard covers the caret: the region shrinks by --ios-kb-inset,
+ *      so CodeMirror's own scrollIntoView knows the real visible height.
+ *   2. Focusing an editable under 16px zooms the page and never zooms back.
+ *   3. CodeMirror hides the native selection and paints its own; on touch that
+ *      detaches the system handles, loupe and edit menu. Touch gets native back.
+ *   4. Desktop gutters (40px per side) leave a phone under 300px of text.
+ */
+
+body.ios-shell {
+  --chrome-row-height: 0px;
+  --ios-gutter: 40px;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+html:has(body.ios-shell) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* 1. Keyboard inset: the editor region is the visible area, nothing more. */
+body.ios-shell #editor-region {
+  width: 100%;
+  margin-left: 0;
+  height: calc(100% - var(--ios-kb-inset, 0px));
+  transition: none;
+}
+
+body.ios-shell #editor {
+  height: 100%;
+}
+
+/* One surface at a time (desktop base.css #editor.hidden / #source-editor.visible).
+   Restated with the shell's specificity so nothing in this file can bring the
+   rendered view back over the textarea, or the textarea under the rendered view. */
+body.ios-shell #editor.hidden,
+body.ios-shell.ios-source-mode #editor {
+  display: none !important;
+}
+
+body.ios-shell #source-editor {
+  display: none;
+}
+
+body.ios-shell #source-editor.visible,
+body.ios-shell.ios-source-mode #source-editor {
+  display: block;
+  height: 100%;
+  width: 100%;
+  overflow-y: auto;
+}
+
+/* Frozen while the host decides (leaving, conflict): no caret, no edits. */
+body.ios-shell #source-editor[readonly] {
+  caret-color: transparent;
+}
+
+body.ios-shell .cm-editor,
+body.ios-shell .cm-scroller {
+  height: 100%;
+}
+
+body.ios-shell .cm-scroller,
+body.ios-shell #source-editor {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* The page is a canvas: room below the last line to tap into and to lift the
+   last paragraph off the bottom edge while typing. */
+body.ios-shell #editor .cm-content {
+  padding: 28px var(--ios-gutter) 40vh;
+  padding-left: calc(var(--ios-gutter) + env(safe-area-inset-left, 0px));
+  padding-right: calc(var(--ios-gutter) + env(safe-area-inset-right, 0px));
+  width: min(100%, calc(var(--editor-column-width) + 2 * var(--ios-gutter)));
+}
+
+/* 2. Never under 16px for anything that takes a caret. */
+body.ios-shell #source-editor {
+  max-width: none;
+  padding: 28px calc(var(--ios-gutter) + env(safe-area-inset-right, 0px)) 40vh calc(var(--ios-gutter) + env(safe-area-inset-left, 0px));
+  font-size: max(16px, var(--editor-font-size, 16px));
+  line-height: 1.7;
+}
+
+body.ios-shell.has-custom-font-size #source-editor {
+  font-size: max(16px, calc(var(--editor-font-size, 16px) - 2px)) !important;
+}
+
+body.ios-shell .cm-content .cm-md-table-input,
+body.ios-shell .cm-content .cm-md-table-paragraph-input,
+body.ios-shell input,
+body.ios-shell textarea {
+  font-size: max(16px, 1em);
+}
+
+/* 4. Phone widths. */
+@media (max-width: 600px) {
+  body.ios-shell { --ios-gutter: 20px; }
+  body.ios-shell #editor .cm-content { padding-top: 16px; }
+  body.ios-shell #source-editor { padding-top: 16px; }
+}
+
+/* 3. Touch: native selection, native caret, native handles.
+ *
+ * The desktop selection layer sets `.cm-line ::selection` to transparent with
+ * !important inside a generated theme class. An id plus !important wins without
+ * touching the shared core. A hardware pointer (iPad with a trackpad) keeps the
+ * drawn layer: there a mouse-style selection is what the user expects. */
+html.ios-touch body.ios-shell #editor .cm-line::selection,
+html.ios-touch body.ios-shell #editor .cm-line ::selection,
+html.ios-touch body.ios-shell #editor .cm-content ::selection {
+  background-color: var(--selection-bg) !important;
+}
+
+html.ios-touch body.ios-shell #editor .cm-content,
+html.ios-touch body.ios-shell #editor .cm-line {
+  caret-color: var(--text-color) !important;
+}
+
+html.ios-touch body.ios-shell #editor .cm-selectionLayer,
+html.ios-touch body.ios-shell #editor .cm-cursorLayer {
+  display: none !important;
+}
+
+@media (any-pointer: fine) {
+  html.ios-touch body.ios-shell #editor .cm-selectionLayer,
+  html.ios-touch body.ios-shell #editor .cm-cursorLayer {
+    display: block !important;
+  }
+}
+
+/* Long-press on text should select text, not offer to save a link preview. */
+body.ios-shell #editor .cm-content {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Buttons the core draws inside the document (code copy) get a finger-sized
+   hit area without growing the visible glyph. */
+body.ios-shell .code-copy-btn::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+/* Task checkboxes: a fingertip target around the same 16px box. */
+body.ios-shell .cm-content input[type='checkbox'] {
+  position: relative;
+}
+
+body.ios-shell .cm-content input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
+/* No hover on touch: hover-only affordances would stick after a tap. */
+@media (hover: none) {
+  body.ios-shell .code-copy-btn {
+    opacity: 1;
+  }
+}
+
+/* 退出/冲突冻结期间屏蔽编辑区内一切指针交互（含待办勾选框） */
+body.ios-frozen #editor,
+body.ios-frozen #source-editor {
+  pointer-events: none !important;
+}
+
+/* ---- Block edges (ios-blocks.ts) ----
+ * The fences are hidden in the rendered view, so the block itself must show where
+ * it starts and ends: a small label on top, a hairline frame around every line. */
+body.ios-shell #editor .cm-content .cm-md-codeblock::before {
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+body.ios-shell #editor .cm-content .cm-md-codeblock-first::before {
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+body.ios-shell #editor .cm-content .cm-md-codeblock-last::before {
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--text-color) 10%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+body.ios-shell #editor .cm-content .cm-md-codeblock-first.cm-md-codeblock-last::before {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+/* The opening fence line is the block's header: label (or language) in small type. */
+body.ios-shell #editor .cm-content .ios-fence-open {
+  padding-top: 0.5em;
+  min-height: 1.6em;
+}
+
+body.ios-shell #editor .cm-content .ios-fence-label,
+body.ios-shell #editor .cm-content .ios-fence-open .cm-md-codeinfo {
+  display: inline-block;
+  font-family: -apple-system, system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--code-block-text, var(--text-color)) 55%, transparent);
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+/* The closing fence line is only the bottom edge: keep it short so a tap under
+   the block lands under the block. */
+body.ios-shell #editor .cm-content .ios-fence-close {
+  line-height: 0.6;
+  padding-bottom: 0.35em;
+  font-size: 0.5em;
+}
+
+/* ---- Link chip (ios-links.ts): 「打开 b.md ↗」 under the link holding the caret ---- */
+.ios-link-chip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  max-width: calc(100vw - 24px);
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+  border-radius: 15px;
+  background: var(--bg-color);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--text-color) 14%, transparent);
+  color: var(--link-color, var(--text-color));
+  font: 600 13px/28px -apple-system, system-ui, sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.ios-link-chip[hidden] {
+  display: none;
+}

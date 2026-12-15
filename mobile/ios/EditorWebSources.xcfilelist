@@ -1,0 +1,12 @@
+$(SRCROOT)/../../src/ios
+$(SRCROOT)/../../src/renderer
+$(SRCROOT)/../../src/shared
+$(SRCROOT)/../../tsconfig.json
+$(SRCROOT)/../../vite.ios.config.ts
+$(SRCROOT)/../../package.json
+$(SRCROOT)/../../package-lock.json
+$(SRCROOT)/../../scripts/build-ios-web.sh
+$(SRCROOT)/../../scripts/ios-web-manifest.mjs
+$(SRCROOT)/../../scripts/verify-ios-web.sh
+$(SRCROOT)/../../mobile/ios/EditorWebSources.xcfilelist
+$(SRCROOT)/../../mobile/ios/KaTeX-Fonts-OFL.txt
