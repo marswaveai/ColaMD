@@ -1,0 +1,3 @@
+DEVELOPMENT_TEAM = CJSWWQ2B9V
+COLAMD_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader
+#include? "Signing.local.xcconfig"

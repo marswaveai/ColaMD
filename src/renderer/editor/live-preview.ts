@@ -707,8 +707,8 @@ const inlineMathAtomicRanges = EditorView.atomicRanges.of(view => {
 // 这是本站自己的语法（milkdown 时代由 highlight.ts 定义）。文本优先之后它只需要
 // 一条装饰：把 `==` 藏起来、给中间加个底色。没有节点要建，也没有规则要注册。
 
-/** `==高亮==` 的匹配。不吃跨行，也不吃空的 `====`。 */
-const HIGHLIGHT_RE = /(?<![=])==(?!=)([^=\n]+?)==(?!=)/g
+/** `==高亮==` 的匹配。不吃跨行，也不吃空的 `====`。用前置字符分组代替后行断言，兼容 Safari < 16.4。 */
+const HIGHLIGHT_RE = /(^|[^=])==(?!=)([^=\n]+?)==(?!=)/g
 
 function collectTableBounds(tree: ReturnType<typeof syntaxTree>, front: Excluded | null): { tables: Excluded[]; cells: Excluded[] } {
   const tables: Excluded[] = []
@@ -788,8 +788,8 @@ function collectHighlight(
     HIGHLIGHT_RE.lastIndex = 0
     let match: RegExpExecArray | null
     while ((match = HIGHLIGHT_RE.exec(slice)) !== null) {
-      const start = offset + match.index
-      const end = start + match[0].length
+      const start = offset + match.index + match[1].length
+      const end = offset + match.index + match[0].length
       if (blocked[firstOverlap(blocked, start)]?.from < end) continue
       const active = isActiveLine(state, start)
       // 藏定界符，给中间那段加底色；光标在这一行时定界符露出来，但仍要能认出来
