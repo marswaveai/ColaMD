@@ -204,7 +204,12 @@ check('首帧主题脚本 theme-boot.js 在 body 最前同步加载，主题清�
   const firstInBody = html.match(/<body>\s*(?:<!--[\s\S]*?-->\s*)*(<script\b[^>]*>)/)
   assert.ok(firstInBody, 'src/renderer/index.html: the first element in <body> must be the theme-boot script')
   assert.ok(/\bsrc="\/theme-boot\.js"/.test(firstInBody[1]), `first <body> script must load /theme-boot.js: ${firstInBody[1]}`)
-  assert.ok(!/\b(type="module"|defer|async)\b/.test(firstInBody[1]), 'theme-boot.js must load as a classic, parser-blocking script')
+  // 匹配属性名，避免 type="module" 的结束引号与 > 之间没有单词边界而漏检。
+  const blocksParser = tag => !/\s(?:async|defer|nomodule|type)(?=[\s=/>])/i.test(tag)
+  assert.ok(blocksParser(firstInBody[1]), 'theme-boot.js must use a classic script without type, async, defer or nomodule')
+  for (const attr of ['type="module"', "type = 'module'", 'TYPE=module', 'defer', 'async', 'nomodule']) {
+    assert.ok(!blocksParser('<script src="/theme-boot.js" ' + attr + '>'), 'must reject ' + attr)
+  }
 
   const managerThemes = Object.keys(
     Function(`return ${read('src/renderer/themes/theme-manager.ts').match(/const themes: Record<string, string> = (\{[\s\S]*?\n\})/)[1]}`)()
