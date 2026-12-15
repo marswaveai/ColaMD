@@ -9,15 +9,30 @@
 		A10000000000000000000001 /* ColaMDReaderApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* ColaMDReaderApp.swift */; };
 		A10000000000000000000002 /* ReaderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* ReaderStore.swift */; };
 		A10000000000000000000003 /* ReaderHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* ReaderHomeView.swift */; };
-		A10000000000000000000004 /* WebReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* WebReaderView.swift */; };
 		A10000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* Assets.xcassets */; };
-		A10000000000000000000006 /* reader.html in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* reader.html */; };
-		A10000000000000000000007 /* reader.css in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* reader.css */; };
-		A10000000000000000000008 /* reader.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* reader.js */; };
-		A10000000000000000000009 /* marked.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* marked.min.js */; };
-		A1000000000000000000000A /* purify.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* purify.min.js */; };
+		A10000000000000000000010 /* DocumentCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* DocumentCodec.swift */; };
+		A10000000000000000000011 /* SecurityScopeLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* SecurityScopeLease.swift */; };
+		A10000000000000000000012 /* CoordinatedFileService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* CoordinatedFileService.swift */; };
+		A10000000000000000000013 /* EditorBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* EditorBridge.swift */; };
+		A10000000000000000000014 /* SchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* SchemeHandler.swift */; };
+		A10000000000000000000015 /* EditorScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* EditorScreen.swift */; };
+		A10000000000000000000016 /* EditorWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* EditorWebView.swift */; };
+		A10000000000000000000017 /* KeyboardAccessory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017 /* KeyboardAccessory.swift */; };
+		A10000000000000000000018 /* FindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000018 /* FindBar.swift */; };
+		A10000000000000000000019 /* ThemePalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019 /* ThemePalette.swift */; };
+		A1000000000000000000001A /* DocumentCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001A /* DocumentCodecTests.swift */; };
+		A1000000000000000000001B /* SecurityScopeLeaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001B /* SecurityScopeLeaseTests.swift */; };
+		A1000000000000000000001C /* CoordinatedFileServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001C /* CoordinatedFileServiceTests.swift */; };
+		A1000000000000000000001D /* EditorFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001D /* EditorFlowUITests.swift */; };
+		A10000000000000000000020 /* EditorWeb in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020 /* EditorWeb */; };
+		A10000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
+
+/* Begin PBXContainerItemProxy section */
+		AB0000000000000000000002 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A70000000000000000000001; proxyType = 1; remoteGlobalIDString = A50000000000000000000001; remoteInfo = ColaMDReader; };
+		AB0000000000000000000003 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A70000000000000000000001; proxyType = 1; remoteGlobalIDString = A50000000000000000000001; remoteInfo = ColaMDReader; };
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		A20000000000000000000001 /* ColaMDReaderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColaMDReaderApp.swift; sourceTree = "<group>"; };
@@ -32,6 +47,25 @@
 		A2000000000000000000000A /* marked.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = marked.min.js; sourceTree = "<group>"; };
 		A2000000000000000000000B /* purify.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = purify.min.js; sourceTree = "<group>"; };
 		A2000000000000000000000C /* ColaMD Reader.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "ColaMD Reader.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000010 /* DocumentCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCodec.swift; sourceTree = "<group>"; };
+		A20000000000000000000011 /* SecurityScopeLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityScopeLease.swift; sourceTree = "<group>"; };
+		A20000000000000000000012 /* CoordinatedFileService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatedFileService.swift; sourceTree = "<group>"; };
+		A20000000000000000000013 /* EditorBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorBridge.swift; sourceTree = "<group>"; };
+		A20000000000000000000014 /* SchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemeHandler.swift; sourceTree = "<group>"; };
+		A20000000000000000000015 /* EditorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScreen.swift; sourceTree = "<group>"; };
+		A20000000000000000000016 /* EditorWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWebView.swift; sourceTree = "<group>"; };
+		A20000000000000000000017 /* KeyboardAccessory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardAccessory.swift; sourceTree = "<group>"; };
+		A20000000000000000000018 /* FindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindBar.swift; sourceTree = "<group>"; };
+		A20000000000000000000019 /* ThemePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePalette.swift; sourceTree = "<group>"; };
+		A2000000000000000000001A /* DocumentCodecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCodecTests.swift; sourceTree = "<group>"; };
+		A2000000000000000000001B /* SecurityScopeLeaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityScopeLeaseTests.swift; sourceTree = "<group>"; };
+		A2000000000000000000001C /* CoordinatedFileServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatedFileServiceTests.swift; sourceTree = "<group>"; };
+		A2000000000000000000001D /* EditorFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorFlowUITests.swift; sourceTree = "<group>"; };
+		A20000000000000000000020 /* EditorWeb */ = {isa = PBXFileReference; lastKnownFileType = folder; path = EditorWeb; sourceTree = "<group>"; };
+		A20000000000000000000021 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A20000000000000000000022 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		A20000000000000000000023 /* ColaMDReaderTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ColaMDReaderTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000024 /* ColaMDReaderUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ColaMDReaderUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -41,6 +75,20 @@
 			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -48,6 +96,9 @@
 			isa = PBXGroup;
 			children = (
 				A40000000000000000000002 /* ColaMDReader */,
+				A40000000000000000000007 /* ColaMDReaderTests */,
+				A40000000000000000000008 /* ColaMDReaderUITests */,
+				A20000000000000000000022 /* Signing.xcconfig */,
 				A40000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -61,6 +112,10 @@
 				A20000000000000000000004 /* WebReaderView.swift */,
 				A20000000000000000000005 /* Info.plist */,
 				A20000000000000000000006 /* Assets.xcassets */,
+				A40000000000000000000005 /* Backend */,
+				A40000000000000000000006 /* UI */,
+				A20000000000000000000020 /* EditorWeb */,
+				A20000000000000000000021 /* PrivacyInfo.xcprivacy */,
 				A40000000000000000000003 /* ReaderWeb */,
 			);
 			path = ColaMDReader;
@@ -81,9 +136,53 @@
 		A40000000000000000000004 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				A20000000000000000000023 /* ColaMDReaderTests.xctest */,
+				A20000000000000000000024 /* ColaMDReaderUITests.xctest */,
 				A2000000000000000000000C /* ColaMD Reader.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000005 /* Backend */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000010 /* DocumentCodec.swift */,
+				A20000000000000000000011 /* SecurityScopeLease.swift */,
+				A20000000000000000000012 /* CoordinatedFileService.swift */,
+				A20000000000000000000013 /* EditorBridge.swift */,
+				A20000000000000000000014 /* SchemeHandler.swift */,
+			);
+			path = Backend;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000006 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000015 /* EditorScreen.swift */,
+				A20000000000000000000016 /* EditorWebView.swift */,
+				A20000000000000000000017 /* KeyboardAccessory.swift */,
+				A20000000000000000000018 /* FindBar.swift */,
+				A20000000000000000000019 /* ThemePalette.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000007 /* ColaMDReaderTests */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000001A /* DocumentCodecTests.swift */,
+				A2000000000000000000001B /* SecurityScopeLeaseTests.swift */,
+				A2000000000000000000001C /* CoordinatedFileServiceTests.swift */,
+			);
+			path = ColaMDReaderTests;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000008 /* ColaMDReaderUITests */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000001D /* EditorFlowUITests.swift */,
+			);
+			path = ColaMDReaderUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -95,6 +194,7 @@
 			buildPhases = (
 				A30000000000000000000002 /* Sources */,
 				A30000000000000000000001 /* Frameworks */,
+				A30000000000000000000010 /* Verify EditorWeb */,
 				A30000000000000000000003 /* Resources */,
 			);
 			buildRules = ();
@@ -103,6 +203,36 @@
 			productName = ColaMDReader;
 			productReference = A2000000000000000000000C /* ColaMD Reader.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A50000000000000000000002 /* ColaMDReaderTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000003 /* Build configuration list for PBXNativeTarget "ColaMDReaderTests" */;
+			buildPhases = (
+				A30000000000000000000004 /* Sources */,
+				A30000000000000000000005 /* Frameworks */,
+				A30000000000000000000006 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (A90000000000000000000002 /* PBXTargetDependency */);
+			name = ColaMDReaderTests;
+			productName = ColaMDReaderTests;
+			productReference = A20000000000000000000023 /* ColaMDReaderTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A50000000000000000000003 /* ColaMDReaderUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000004 /* Build configuration list for PBXNativeTarget "ColaMDReaderUITests" */;
+			buildPhases = (
+				A30000000000000000000007 /* Sources */,
+				A30000000000000000000008 /* Frameworks */,
+				A30000000000000000000009 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (A90000000000000000000003 /* PBXTargetDependency */);
+			name = ColaMDReaderUITests;
+			productName = ColaMDReaderUITests;
+			productReference = A20000000000000000000024 /* ColaMDReaderUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
 
@@ -114,6 +244,12 @@
 				LastSwiftUpdateCheck = 2630;
 				LastUpgradeCheck = 2630;
 				TargetAttributes = {
+					A50000000000000000000002 = {
+						TestTargetID = A50000000000000000000001;
+					};
+					A50000000000000000000003 = {
+						TestTargetID = A50000000000000000000001;
+					};
 					A50000000000000000000001 = {
 						CreatedOnToolsVersion = 26.3;
 					};
@@ -130,6 +266,8 @@
 			projectRoot = "";
 			targets = (
 				A50000000000000000000001 /* ColaMDReader */,
+				A50000000000000000000002 /* ColaMDReaderTests */,
+				A50000000000000000000003 /* ColaMDReaderUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -139,16 +277,46 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000020 /* EditorWeb in Resources */,
+				A10000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */,
 				A10000000000000000000005 /* Assets.xcassets in Resources */,
-				A10000000000000000000006 /* reader.html in Resources */,
-				A10000000000000000000007 /* reader.css in Resources */,
-				A10000000000000000000008 /* reader.js in Resources */,
-				A10000000000000000000009 /* marked.min.js in Resources */,
-				A1000000000000000000000A /* purify.min.js in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A30000000000000000000010 /* Verify EditorWeb */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputFileListPaths = (
+				"$(SRCROOT)/EditorWebSources.xcfilelist",
+				"$(SRCROOT)/ColaMDReader/EditorWeb/BuildInputs.xcfilelist",
+			);
+			inputPaths = ("$(SRCROOT)/ColaMDReader/EditorWeb",);
+			name = "Verify EditorWeb";
+			outputPaths = ("$(DERIVED_FILE_DIR)/EditorWeb-verified",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/../../scripts/verify-ios-web.sh\" \"$SRCROOT/../..\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A30000000000000000000002 /* Sources */ = {
@@ -158,11 +326,43 @@
 				A10000000000000000000001 /* ColaMDReaderApp.swift in Sources */,
 				A10000000000000000000002 /* ReaderStore.swift in Sources */,
 				A10000000000000000000003 /* ReaderHomeView.swift in Sources */,
-				A10000000000000000000004 /* WebReaderView.swift in Sources */,
+				A10000000000000000000010 /* DocumentCodec.swift in Sources */,
+				A10000000000000000000011 /* SecurityScopeLease.swift in Sources */,
+				A10000000000000000000012 /* CoordinatedFileService.swift in Sources */,
+				A10000000000000000000013 /* EditorBridge.swift in Sources */,
+				A10000000000000000000014 /* SchemeHandler.swift in Sources */,
+				A10000000000000000000015 /* EditorScreen.swift in Sources */,
+				A10000000000000000000016 /* EditorWebView.swift in Sources */,
+				A10000000000000000000017 /* KeyboardAccessory.swift in Sources */,
+				A10000000000000000000018 /* FindBar.swift in Sources */,
+				A10000000000000000000019 /* ThemePalette.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000001A /* DocumentCodecTests.swift in Sources */,
+				A1000000000000000000001B /* SecurityScopeLeaseTests.swift in Sources */,
+				A1000000000000000000001C /* CoordinatedFileServiceTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000001D /* EditorFlowUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A90000000000000000000002 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = A50000000000000000000001 /* ColaMDReader */; targetProxy = AB0000000000000000000002 /* PBXContainerItemProxy */; };
+		A90000000000000000000003 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = A50000000000000000000001 /* ColaMDReader */; targetProxy = AB0000000000000000000003 /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {
@@ -185,16 +385,18 @@
 		};
 		A80000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
+				ENABLE_TESTABILITY = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = CJSWWQ2B9V;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ColaMDReader/Info.plist;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COLAMD_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "ColaMD Reader";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
@@ -204,18 +406,77 @@
 		};
 		A80000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = CJSWWQ2B9V;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ColaMDReader/Info.plist;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COLAMD_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "ColaMD Reader";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A80000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ColaMD Reader.app/ColaMD Reader";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader.ColaMDReaderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A80000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ColaMD Reader.app/ColaMD Reader";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader.ColaMDReaderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A80000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
+			buildSettings = {
+				TEST_TARGET_NAME = ColaMDReader;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader.ColaMDReaderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A80000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000022 /* Signing.xcconfig */;
+			buildSettings = {
+				TEST_TARGET_NAME = ColaMDReader;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.marswave.colamd.reader.ColaMDReaderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -233,6 +494,18 @@
 		A60000000000000000000002 /* Build configuration list for PBXNativeTarget "ColaMDReader" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (A80000000000000000000003 /* Debug */, A80000000000000000000004 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000003 /* Build configuration list for PBXNativeTarget "ColaMDReaderTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A80000000000000000000005 /* Debug */, A80000000000000000000006 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000004 /* Build configuration list for PBXNativeTarget "ColaMDReaderUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A80000000000000000000007 /* Debug */, A80000000000000000000008 /* Release */);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
