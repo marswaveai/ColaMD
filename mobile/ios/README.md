@@ -1,36 +1,37 @@
-# ColaMD Reader MVP
+# ColaMD for iOS
 
-`ColaMD Reader` is an iOS-only, offline Markdown reader. It imports `.md` files into its app container, renders them locally, and keeps a bounded list of recently opened documents.
+ColaMD opens and edits Markdown in place on iPhone and iPad. It uses the shared desktop editor and themes in a native SwiftUI app.
 
-## Current scope
+## First build
 
-- Files app import and registered Markdown document type
-- GFM rendering, sanitized HTML, remote images, tables, code blocks, and heading outline
-- Light, dark, sepia, system themes and four reading font sizes
-- No editing, account, network sync, or analytics
+Use Node.js 22 and Xcode. From a clean checkout, run these commands at the repository root before opening `mobile/ios/ColaMDReader.xcodeproj`.
 
-## Development
+```sh
+npm ci
+npm run build:ios
+```
 
-Open `ColaMDReader.xcodeproj` in Xcode 26 or build the simulator target:
+Run `npm run build:ios` again after changing the iOS web entry, shared editor or themes, Vite configuration, or lockfile. The build generates the ignored `EditorWeb/` folder. Xcode checks the source and resource SHA-256 hashes before copying it into the app. CI builds the bundle from the lockfile on Linux and builds the unsigned simulator app on macOS using that artifact.
 
-```bash
+```sh
 xcodebuild -project mobile/ios/ColaMDReader.xcodeproj \
-  -scheme ColaMDReader \
-  -sdk iphonesimulator \
-  -destination 'generic/platform=iOS Simulator' \
+  -scheme ColaMDReader -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-The project currently has no iOS signing identity or provisioning profile configured. It can be built for the simulator; physical-device, Files integration, and WeChat share-sheet validation require an iOS development/team provisioning setup.
+The app deployment target is iOS 16.0 and the embedded web build targets Safari 16. The XCTest targets require iOS 17 or later.
 
-## Rendering dependencies
+## Device signing
 
-The bundled renderer uses `marked` 15.0.12 (MIT) and DOMPurify 3.3.3 (MPL-2.0 or Apache-2.0). Their source files, licenses, and SHA-256 values are documented in `ThirdPartyNotices.md`.
+Create `mobile/ios/Signing.local.xcconfig` to use a personal team and a unique Bundle ID. Git ignores this file.
 
-## Known MVP boundary
+```xcconfig
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+COLAMD_BUNDLE_IDENTIFIER = your.unique.colamd.bundleid
+```
 
-Markdown files are copied into the app container on import. Remote and data-URI images render. Relative local image folders are not imported in this MVP, so those images are intentionally not rendered yet.
+## Recovery copies
 
-## Share-sheet boundary
+Open the Files app and find ColaMD’s folder under On My iPhone or On My iPad. Open `Recovered` to view, copy, or share recovery files. Conflict resolution preserves the discarded version there before replacing a file or editor buffer.
 
-The app registers Markdown document types for Files app opening. A future WeChat Share Extension can copy an incoming file into an App Group container, but iOS does not provide a reliable, supported way for that extension to automatically open its containing app. That work must therefore use a visible "saved to ColaMD Reader" completion state and be validated on a signed device before it is considered part of the product flow.
+See [ThirdPartyNotices.md](ThirdPartyNotices.md) for the web bundle’s dependency notices.
