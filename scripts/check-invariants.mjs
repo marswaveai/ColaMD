@@ -198,6 +198,37 @@ check('规则与设计文档中的相对链接均指向存在的文件', () => {
   }
 })
 
+// 12. 首帧主题：启动脚本在 body 最前同步执行，主题清单与 theme-manager 一致，挂的类与 loadSavedTheme 的结论一致
+check('首帧主题脚本 theme-boot.js 在 body 最前同步加载，主题清单与 theme-manager 一致', () => {
+  const html = read('src/renderer/index.html')
+  const firstInBody = html.match(/<body>\s*(?:<!--[\s\S]*?-->\s*)*(<script\b[^>]*>)/)
+  assert.ok(firstInBody, 'src/renderer/index.html: the first element in <body> must be the theme-boot script')
+  assert.ok(/\bsrc="\/theme-boot\.js"/.test(firstInBody[1]), `first <body> script must load /theme-boot.js: ${firstInBody[1]}`)
+  assert.ok(!/\b(type="module"|defer|async)\b/.test(firstInBody[1]), 'theme-boot.js must load as a classic, parser-blocking script')
+
+  const managerThemes = Object.keys(
+    Function(`return ${read('src/renderer/themes/theme-manager.ts').match(/const themes: Record<string, string> = (\{[\s\S]*?\n\})/)[1]}`)()
+  )
+  const boot = read('src/renderer/public/theme-boot.js')
+  const bootThemes = Function(`return ${boot.match(/var themes = (\[[^\]]*\])/)[1]}`)()
+  assert.deepEqual([...bootThemes].sort(), [...managerThemes].sort(), 'theme-boot.js theme list must match themes in theme-manager.ts')
+
+  const run = (saved, throws = false) => {
+    const classes = new Set()
+    const sandbox = {
+      localStorage: { getItem: () => { if (throws) throw new Error('blocked'); return saved } },
+      document: { body: { classList: { add: (c) => classes.add(c) } } }
+    }
+    Function('localStorage', 'document', boot)(sandbox.localStorage, sandbox.document)
+    return [...classes]
+  }
+  assert.deepEqual(run('nord'), ['theme-nord'])
+  assert.deepEqual(run(null), ['theme-elegant'], 'first launch must start on elegant')
+  assert.deepEqual(run('retired-theme'), ['theme-elegant'], 'unknown names must fall back to elegant')
+  assert.deepEqual(run('', true), ['theme-elegant'], 'unavailable storage must fall back to elegant')
+  assert.deepEqual(run('custom:mine.css'), [], 'a custom theme must wait for its stylesheet')
+})
+
 let failed = 0
 for (const { name, fn } of checks) {
   try {
