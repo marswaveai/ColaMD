@@ -14,7 +14,7 @@
 // 键盘走 CDP 真键事件（合成的 KeyboardEvent CodeMirror 不认）；文档与光标从
 // `.cm-content` 上挂的视图读（与 verify:features 的 typing 断言同一条路）。
 import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { assertBuildFresh } from './build-freshness.mjs'
@@ -90,6 +90,8 @@ const KEYS = {
   ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', vkc: 39 },
   ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', vkc: 40 },
   KeyZ: { key: 'z', code: 'KeyZ', vkc: 90 },
+  // ⇧⌘Z 要发大写 Z：小写会先命中撤销。
+  ShiftKeyZ: { key: 'Z', code: 'KeyZ', vkc: 90 },
 }
 
 async function press(renderer, name, modifiers = 0) {
@@ -269,6 +271,52 @@ const scenarios = [
   { name: '引用首字前退格同时移除最后一个 Tab 和前导保护字符',
     doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
     expect: '> 引用', expectHead: (d) => at(d, '引用') },
+  // 保护字符只跟着前导 Tab 存在：Tab 被任何方式删掉，保护字符同一笔删掉；还剩前导 Tab，保护字符留着。
+  { name: '段首 Tab 后左移、向前删除，不留保护字符',
+    doc: '测试正文。', cursor: () => [0], keys: ['Tab', 'ArrowLeft', 'Delete'],
+    expect: '测试正文。', expectHead: () => 0 },
+  { name: '段首 Tab 后 Shift+← 选中再退格，不留保护字符',
+    doc: '测试正文。', cursor: () => [0], keys: ['Tab', ['ArrowLeft', 8], 'Backspace'],
+    expect: '测试正文。', expectHead: () => 0 },
+  { name: '段首两个 Tab 左移、向前删除一个，保留保护字符',
+    doc: '测试正文。', cursor: () => [0], keys: ['Tab', 'Tab', 'ArrowLeft', 'Delete'],
+    expect: '​\t测试正文。', expectHead: () => 2 },
+  { name: '段首两个 Tab 都选中再退格，不留保护字符',
+    doc: '测试正文。', cursor: () => [0], keys: ['Tab', 'Tab', ['ArrowLeft', 8], ['ArrowLeft', 8], 'Backspace'],
+    expect: '测试正文。', expectHead: () => 0 },
+  { name: '段首向前删除连同第一个 Tab 一起删掉',
+    doc: '甲\n\n​\t测试正文。', cursor: (d) => [at(d, '​')], keys: ['Delete'],
+    expect: '甲\n\n测试正文。', expectHead: (d) => at(d, '测') },
+  { name: '段首有两个 Tab 时向前删除只删一个，正文不变成代码',
+    doc: '甲\n\n​\t\t测试正文。', cursor: (d) => [at(d, '​')], keys: ['Delete'],
+    expect: '甲\n\n​\t测试正文。', expectHead: (d) => at(d, '​') },
+  { name: '段首两个 Tab 之后退格删一个，保留保护字符',
+    doc: '​\t\t测试正文。', cursor: (d) => [at(d, '测')], keys: ['Backspace'],
+    expect: '​\t测试正文。', expectHead: (d) => at(d, '测') },
+  { name: '光标不停在保护字符和 Tab 之间',
+    doc: '​\t测试正文。', cursor: (d) => [at(d, '测')], keys: ['ArrowLeft'],
+    expect: '​\t测试正文。', expectHead: () => 0 },
+  { name: '选中段首 Tab 后打字替换，不留保护字符',
+    doc: '​\t测试正文。', cursor: (d) => [at(d, '测'), at(d, '\t')], type: '甲',
+    expect: '甲测试正文。', expectHead: (d) => at(d, '测') },
+  { name: '引用首字前 Tab 后左移、向前删除，不留保护字符',
+    doc: '> 引用', cursor: (d) => [at(d, '引用')], keys: ['Tab', 'ArrowLeft', 'Delete'],
+    expect: '> 引用', expectHead: (d) => at(d, '引用') },
+  { name: '列表首字前 Tab 后左移、向前删除，不留保护字符',
+    doc: '- 甲', cursor: (d) => [at(d, '甲')], keys: ['Tab', 'ArrowLeft', 'Delete'],
+    expect: '- 甲', expectHead: (d) => at(d, '甲') },
+  { name: '在段首 Tab 前打字，Tab 不再是前导，不留保护字符',
+    doc: '​\t测试正文。', cursor: () => [0], type: '甲',
+    expect: '甲\t测试正文。', expectHead: () => 1 },
+  { name: '引用里 Tab 前退格去掉引用，正文仍是段落不变代码',
+    doc: '> ​\t引用', cursor: (d) => [at(d, '\t')], keys: ['Backspace'],
+    expect: '​\t引用', expectHead: () => 0 },
+  { name: '删掉段首 Tab 不动其他位置的零宽字符',
+    doc: '甲​乙\n\n测试', cursor: (d) => [at(d, '测')], keys: ['Tab', 'ArrowLeft', 'Delete'],
+    expect: '甲​乙\n\n测试', expectHead: (d) => at(d, '测') },
+  { name: '行中零宽字符后的 Tab 退格只删 Tab',
+    doc: '甲​\t乙', cursor: (d) => [at(d, '乙')], keys: ['Backspace'],
+    expect: '甲​乙', expectHead: (d) => at(d, '乙') },
   { name: '顶层围栏代码 Tab 插在光标处',
     doc: '```md\n甲乙\n```', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
     expect: '```md\n甲\t乙\n```', expectHead: (d) => at(d, '乙') },
@@ -347,6 +395,18 @@ const scenarios = [
   { name: '正文行首 Tab 后连按退格恢复原文',
     doc: '正文内容', cursor: (d) => [0], keys: ['Tab', 'Tab', 'Backspace', 'Backspace'],
     expect: '正文内容', expectHead: () => 0 },
+  { name: '任务项首字前 Tab 写入保护字符，仍是任务项',
+    doc: '- [ ] 甲', cursor: (d) => [at(d, '甲')], keys: ['Tab'],
+    expect: '- [ ] \u200b\t甲', expectHead: (d) => at(d, '甲') },
+  { name: '正文中间 Tab 只写制表符',
+    doc: '甲乙', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '甲\t乙', expectHead: (d) => at(d, '乙') },
+  { name: '正文行尾 Tab 只写制表符',
+    doc: '甲乙', cursor: (d) => [d.length], keys: ['Tab'],
+    expect: '甲乙\t', expectHead: (d) => d.length },
+  { name: '段落第二行行首 Tab 写入保护字符，仍是同一段',
+    doc: '甲\n乙', cursor: (d) => [at(d, '乙')], keys: ['Tab'],
+    expect: '甲\n\u200b\t乙', expectHead: (d) => at(d, '乙') },
   { name: '正文选中文字按 Tab 替换选区，不在行首加空格',
     doc: '正文内容', cursor: (d) => [at(d, '内容') + 2, at(d, '内容')], keys: ['Tab'],
     expect: '正文\t', expectHead: (d) => d.length },
@@ -528,6 +588,40 @@ async function main() {
       const anchorOk = !s.expectAnchor || await evaluate(renderer, `${VIEW}.state.selection.main.anchor`) === s.expectAnchor(doc)
       check(s.name, doc === s.expect && headOk && anchorOk,
         `得到 ${JSON.stringify(doc)} 光标 ${caret}，期望 ${JSON.stringify(s.expect)}${s.expectHead ? ` 光标 ${s.expectHead(doc)}` : ''}`)
+    }
+
+    // 删掉段首 Tab 后，磁盘上的原文也不能多出保护字符；撤销一步回到删除前，重做再删干净。
+    const savedText = async (want) => {
+      let text = null
+      for (let i = 0; i < 40; i++) {
+        await sleep(150)
+        text = readFileSync(join(WORK, 'list.md'), 'utf8')
+        if (text === want && !(await evaluate(renderer, "!!document.querySelector('.tab-entry.active.dirty')"))) break
+      }
+      return text
+    }
+    const undoMod = process.platform === 'darwin' ? 4 : 2
+    const redo = () => process.platform === 'darwin' ? press(renderer, 'ShiftKeyZ', 12) : press(renderer, 'KeyZ', 10)
+    const guardPaths = [
+      { name: 'Tab、←、Delete', keys: ['Tab', 'ArrowLeft', 'Delete'], tabs: 1, after: '测试正文。' },
+      { name: 'Tab、Shift+←、Backspace', keys: ['Tab', ['ArrowLeft', 8], 'Backspace'], tabs: 1, after: '测试正文。' },
+      { name: '两个 Tab 后 ←、Delete', keys: ['Tab', 'Tab', 'ArrowLeft', 'Delete'], tabs: 2, after: '​\t测试正文。' },
+    ]
+    for (const path of guardPaths) {
+      await setDoc('测试正文。')
+      await setCursor(0)
+      for (const key of path.keys) Array.isArray(key) ? await press(renderer, key[0], key[1]) : await press(renderer, key)
+      const edited = await docOf()
+      const saved = await savedText(path.after)
+      await press(renderer, 'KeyZ', undoMod)
+      const undone = await docOf()
+      await redo()
+      const redone = await docOf()
+      const resaved = await savedText(path.after)
+      const beforeDelete = '​' + '\t'.repeat(path.tabs) + '测试正文。'
+      check(`${path.name}：保存原文、撤销、重做都与编辑器一致`,
+        edited === path.after && saved === path.after && undone === beforeDelete && redone === path.after && resaved === path.after,
+        JSON.stringify({ edited, saved, undone, redone, resaved }))
     }
 
     await setDoc('- 甲\n  > 乙\n  > \n> \n> 丙')

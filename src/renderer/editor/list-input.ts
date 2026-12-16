@@ -8,7 +8,7 @@
 // 列表正文按项拆分，引用正文按段拆分，空段上回车退出一层引用（与顶层段落一致）。
 
 import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { EditorSelection, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
+import { EditorSelection, EditorState, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type Extension, type Line, type Text } from '@codemirror/state'
 import { getIndentUnit, indentUnit, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 import { renderedLinePrefix } from './live-preview'
@@ -626,15 +626,6 @@ function deleteAtLineStart(view: EditorView): boolean {
   const quoteLen = quotePrefix.length
   const bodyFrom = line.from + quoteLen
   const body = line.text.slice(quoteLen)
-  // 退掉正文前导的最后一个制表符时，连同它前面的保护字符一起删，不留下看不见的字符。
-  if (state.sliceDoc(range.head - 2, range.head) === QUOTE_TAB_GUARD + '\t' && state.sliceDoc(range.head, range.head + 1) !== '\t') {
-    view.dispatch({
-      changes: { from: range.head - 2, to: range.head },
-      selection: { anchor: range.head - 2 },
-      userEvent: 'delete',
-    })
-    return true
-  }
   const prefixEnd = renderedLinePrefix(state, line)
   if (!self && line.number > 1 && prefixEnd > line.from && range.head === prefixEnd) {
     // 同一个段落的后续物理行接回上一行。新引用首行仍按取消引用处理。
@@ -818,7 +809,7 @@ function editCodeIndentation(view: EditorView, start: number, end: number, direc
 /**
  * Tab / Shift+Tab：
  *   · 单行列表项：按合法父项缩进/退缩进，整棵子树同步升降级；
- *     没有可挂靠的同级前项时，Tab 在正文光标处插入制表符。
+ *     没有可挂靠的同级前项时，Tab 在正文光标处插入制表符；写在正文最前面时先垫保护字符（见 insertBodyTab）。
  *   · 多行选区含列表项：整批升降级选区内的列表行，不把选区删成 `\t`。
  *   · 引用内普通行：缩进落在 `> ` 之后，不把 `>` 推成代码块。
  */
@@ -1256,34 +1247,102 @@ const selectOrderedMarkOnDoubleClick = Prec.high(EditorView.domEventHandlers({
   },
 }))
 
-const hiddenTabGuard = Decoration.replace({})
+// 保护字符（见 insertBodyTab）只出现在正文最前面：前面只有空白和引用、列表、待办的标记。
+// 别处的零宽字符是用户自己的，不认作保护字符。
+const GUARD_LEAD_RE = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))*[ \t]*$/
 
-function tabGuardDecorations(view: EditorView): DecorationSet {
-  const builder = new RangeSetBuilder<Decoration>()
-  for (const { from, to } of view.visibleRanges) {
-    const text = view.state.sliceDoc(from, to)
-    for (let i = text.indexOf(QUOTE_TAB_GUARD + '\t'); i >= 0; i = text.indexOf(QUOTE_TAB_GUARD + '\t', i + 2)) {
-      builder.add(from + i, from + i + 1, hiddenTabGuard)
-    }
-  }
-  return builder.finish()
+function isLeading(doc: Text, pos: number): boolean {
+  const line = doc.lineAt(pos)
+  return GUARD_LEAD_RE.test(line.text.slice(0, pos - line.from))
 }
 
-/** 前导制表符的保护字符不占位置，光标左右移动时一步跨过。 */
+/** `pos` 处是不是正文最前面、后面紧跟制表符的保护字符。 */
+function isTabGuard(doc: Text, pos: number): boolean {
+  return doc.sliceString(pos, pos + 2) === QUOTE_TAB_GUARD + '\t' && isLeading(doc, pos)
+}
+
+/**
+ * 保护字符只为它后面的前导制表符存在。任何编辑（向前删、选区删、剪切、选中后输入）之后：
+ * 保护字符后面不再是制表符，或者前面写进了正文、制表符不再是前导，就在同一笔事务里删掉它；
+ * 保护字符被删了而原来的前导制表符还剩，就在剩下的制表符前补回。
+ * 撤销、重做不经过这里，直接回到记录的原文。
+ */
+const tabGuardFilter = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged) return tr
+  const { changes, newDoc } = tr
+  const oldDoc = tr.startState.doc
+  const guards = new Set<number>()
+  changes.iterChangedRanges((fromA, toA) => {
+    // 受影响的保护字符：被删到的、制表符被删或被插开的（紧挨在改动左边），
+    // 以及同一行里改动之后的（前面写进正文，就不再是前导）。
+    const from = Math.max(0, fromA - 1)
+    const text = oldDoc.sliceString(from, oldDoc.lineAt(toA).to)
+    for (let i = text.indexOf(QUOTE_TAB_GUARD); i >= 0; i = text.indexOf(QUOTE_TAB_GUARD, i + 1)) {
+      if (isTabGuard(oldDoc, from + i)) guards.add(from + i)
+    }
+  })
+  const fixes: ChangeSpec[] = []
+  for (const g of guards) {
+    if (changes.mapPos(g, 1, MapMode.TrackAfter) !== null) {
+      const at = changes.mapPos(g, 1)
+      if (!isTabGuard(newDoc, at)) fixes.push({ from: at, to: at + 1 })
+      continue
+    }
+    for (let tab = g + 1; oldDoc.sliceString(tab, tab + 1) === '\t'; tab++) {
+      if (changes.mapPos(tab, 1, MapMode.TrackAfter) === null) continue
+      const at = changes.mapPos(tab, 1)
+      if (newDoc.sliceString(at - 1, at) !== QUOTE_TAB_GUARD && isLeading(newDoc, at)) fixes.push({ from: at, insert: QUOTE_TAB_GUARD })
+      break
+    }
+  }
+  return fixes.length ? [tr, { changes: fixes, sequential: true }] : tr
+})
+
+const hiddenTabGuard = Decoration.replace({})
+const tabGuardUnit = Decoration.mark({})
+
+interface TabGuardRanges { hidden: DecorationSet, atomic: DecorationSet }
+
+function tabGuardRanges(view: EditorView): TabGuardRanges {
+  const hidden = new RangeSetBuilder<Decoration>()
+  const atomic = new RangeSetBuilder<Decoration>()
+  const { state } = view
+  for (const { from, to } of view.visibleRanges) {
+    const text = state.doc.sliceString(from, to)
+    for (let i = text.indexOf(QUOTE_TAB_GUARD + '\t'); i >= 0; i = text.indexOf(QUOTE_TAB_GUARD + '\t', i + 2)) {
+      const at = from + i
+      if (!isLeading(state.doc, at)) continue
+      hidden.add(at, at + 1, hiddenTabGuard)
+      // 引用的隐藏前缀已经连保护字符一起跳过，光标停在制表符前；再叠一段原子区间会和前缀连成一片，
+      // 退格时把引用标记一起删掉。
+      if (renderedLinePrefix(state, state.doc.lineAt(at)) <= at) atomic.add(at, at + 2, tabGuardUnit)
+    }
+  }
+  return { hidden: hidden.finish(), atomic: atomic.finish() }
+}
+
+/**
+ * 前导制表符的保护字符不占位置。它和后面的制表符对光标和删除是一个整体：
+ * 光标不停在两者之间，退格、向前删除都连同制表符一起处理。
+ */
 const tabGuardPlugin = ViewPlugin.fromClass(class {
-  decorations: DecorationSet
-  constructor(view: EditorView) { this.decorations = tabGuardDecorations(view) }
+  ranges: TabGuardRanges
+  constructor(view: EditorView) { this.ranges = tabGuardRanges(view) }
   update(update: ViewUpdate) {
-    if (update.docChanged || update.viewportChanged) this.decorations = tabGuardDecorations(update.view)
+    // 引用前缀是否连保护字符一起隐藏要看语法树，树补完时也重算。
+    if (update.docChanged || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+      this.ranges = tabGuardRanges(update.view)
+    }
   }
 }, {
-  decorations: plugin => plugin.decorations,
-  provide: plugin => EditorView.atomicRanges.of(view => view.plugin(plugin)?.decorations ?? Decoration.none),
+  decorations: plugin => plugin.ranges.hidden,
+  provide: plugin => EditorView.atomicRanges.of(view => view.plugin(plugin)?.ranges.atomic ?? Decoration.none),
 })
 
 export const listInput: Extension = [
   // 比特殊字符标记优先：否则零宽保护字符会被画成红点。
   Prec.highest(tabGuardPlugin),
+  tabGuardFilter,
   selectOrderedMarkOnDoubleClick,
   strippedItemField,
   Prec.highest(keymap.of([{ key: 'Backspace', run: unindentStrippedItem }])),
