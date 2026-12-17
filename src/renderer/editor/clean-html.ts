@@ -38,7 +38,7 @@ const DROP_CLASSES = new Set([
   'cm-md-table-paragraph',
 ])
 
-type LineKind = 'code' | 'li' | 'quote' | 'hr' | 'table' | 'empty' | 'p' | `h${1 | 2 | 3 | 4 | 5 | 6}`
+type LineKind = 'code' | 'li' | 'hr' | 'table' | 'empty' | 'p' | `h${1 | 2 | 3 | 4 | 5 | 6}`
 
 function escapeText(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -65,8 +65,6 @@ function deliveredText(line: HTMLElement): string {
 
 function lineKind(line: HTMLElement, includeList = true): LineKind {
   const classes = line.classList
-  // 引用排在最前：引用里的标题、列表、代码由 renderGroup 剥掉引用后再按块翻译
-  if (classes.contains('cm-md-blockquote')) return 'quote'
   for (let level = 1; level <= 6; level++) {
     if (classes.contains(`cm-md-atxheading${level}`)) return `h${level}` as LineKind
   }
@@ -241,32 +239,46 @@ function renderList(lines: HTMLElement[]): string {
   return html
 }
 
-type ListPath = { list: number; item: number; start?: number }[]
+type ListPath = { list: number; item: number; quotes: number; start?: number }[]
 
-/** 块容器从首个源码行读取列表归属。 */
-function listContext(node: Node): { path: ListPath; quoted: boolean } | null {
+/** 表格等块包装从首个源码行读取归属。 */
+function sourceLine(node: Node): HTMLElement | null {
   if (!(node instanceof HTMLElement)) return null
-  const line = node.classList.contains('cm-line') ? node : node.querySelector<HTMLElement>('.cm-line')
+  return node.classList.contains('cm-line') ? node : node.querySelector<HTMLElement>('.cm-line')
+}
+
+function listContext(node: Node): ListPath | null {
+  const line = sourceLine(node)
   if (!line?.classList.contains('cm-md-li') || !line.dataset.listPath) return null
-  return { path: JSON.parse(line.dataset.listPath) as ListPath, quoted: line.dataset.listQuoted === 'true' }
+  return JSON.parse(line.dataset.listPath) as ListPath
+}
+
+function nextQuote(node: Node, ownerDepth: number, quoteDepth: number): number | undefined {
+  const line = sourceLine(node)
+  if (!line?.classList.contains('cm-md-blockquote')) return
+  const depth = quoteDepth + Number(line.dataset.quoteSkip ?? 0)
+  const item = listContext(node)?.[ownerDepth + 1]
+  if (item && item.quotes <= depth) return
+  const path = line.dataset.quotePath ? JSON.parse(line.dataset.quotePath) as number[] : [-1]
+  return path[depth]
 }
 
 /** 同一个源码 ListItem 的多段、表格和子列表，共用一个 li。 */
-function renderOwnedList(nodes: Node[], depth: number, wrapTables: boolean): string {
+function renderOwnedList(nodes: Node[], depth: number, quoteDepth: number, wrapTables: boolean): string {
   let html = '', index = 0
   while (index < nodes.length) {
-    const first = listContext(nodes[index])!.path[depth]
+    const first = listContext(nodes[index])![depth]
     const tag = first.start === undefined ? 'ul' : 'ol'
     html += first.start !== undefined && first.start !== 1 ? `<ol start="${first.start}">` : `<${tag}>`
-    while (index < nodes.length && listContext(nodes[index])!.path[depth].list === first.list) {
-      const item = listContext(nodes[index])!.path[depth].item
+    while (index < nodes.length && listContext(nodes[index])![depth].list === first.list) {
+      const item = listContext(nodes[index])![depth].item
       const group: Node[] = []
       while (index < nodes.length) {
-        const path = listContext(nodes[index])!.path[depth]
+        const path = listContext(nodes[index])![depth]
         if (path.list !== first.list || path.item !== item) break
         group.push(nodes[index++])
       }
-      const body = blocksHTML(group, depth, wrapTables)
+      const body = blocksHTML(group, wrapTables, depth, quoteDepth)
       // 单段紧凑列表沿用原来的 li>文字；多块列表保留段落边界。
       const singleParagraph = body.startsWith('<p>') && body.indexOf('</p>') === body.length - 4
       html += `<li>${singleParagraph ? body.slice(3, -4).trimStart() : body}</li>`
@@ -277,16 +289,18 @@ function renderOwnedList(nodes: Node[], depth: number, wrapTables: boolean): str
 }
 
 function isCodeFenceStart(line: HTMLElement): boolean {
+  if (line.dataset.codeBlock !== undefined) return line.dataset.codeFence === 'open'
   return line.classList.contains('cm-md-codeblock-first') || /^(`{3,}|~{3,})/.test((line.textContent ?? '').trimStart())
 }
 
 function isCodeFenceEnd(line: HTMLElement): boolean {
+  if (line.dataset.codeBlock !== undefined) return line.dataset.codeFence === 'close'
   return line.classList.contains('cm-md-codeblock-last') || /^(`{3,}|~{3,})\s*$/.test((line.textContent ?? '').trim())
 }
 
 function renderCode(lines: HTMLElement[]): string {
   // 选区只伸进了开头的围栏行：一行代码也没选，不交出一个空代码块
-  if (lines.length === 1 && lines[0].classList.contains('cm-md-codeblock-first') && !lines[0].classList.contains('cm-md-codeblock-last')) return ''
+  if (lines.length === 1 && isCodeFenceStart(lines[0])) return ''
   // 第一行是首行围栏，最后一行是收尾围栏；若选区只截取内部几行，则不截断内容
   let body = lines
   if (body.length > 0 && isCodeFenceStart(body[0])) {
@@ -302,14 +316,6 @@ function renderCode(lines: HTMLElement[]): string {
 function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth: number, wrapTables: boolean): string {
   if (kind === 'code') return renderCode(lines)
   if (kind === 'li') return renderList(lines)
-  if (kind === 'quote') {
-    const inner = lines.map(line => {
-      const clone = line.cloneNode(true) as HTMLElement
-      clone.classList.remove('cm-md-blockquote')
-      return clone
-    })
-    return `<blockquote>${blocksHTML(inner, ownerDepth, wrapTables)}</blockquote>`
-  }
   if (kind === 'table') {
     let html = ''
     let head = ''
@@ -362,52 +368,38 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth: number, w
 
 /** 同类且可合并的块：列表、引用、代码要合起来才成形。 */
 function mergeable(kind: LineKind): boolean {
-  return kind === 'code' || kind === 'li' || kind === 'quote' || kind === 'table'
+  return kind === 'code' || kind === 'li' || kind === 'table'
 }
 
 /** 把一串「行」按块翻译成 HTML。行与行之间是编辑器自己的排版，这里重建文档结构。 */
-function blocksHTML(nodes: Node[], ownerDepth = -1, wrapTables = false): string {
+function blocksHTML(nodes: Node[], wrapTables = false, ownerDepth = -1, quoteDepth = 0): string {
   let html = ''
   let index = 0
-  let quoteEnd = 0
   while (index < nodes.length) {
     const node = nodes[index]
     const context = listContext(node)
-    // 引用在列表外时先包引用；列表里的引用则由该列表项递归处理。
-    if (index >= quoteEnd && node instanceof HTMLElement && node.classList.contains('cm-md-blockquote') &&
-        (!context || context.quoted || context.path.length <= ownerDepth + 1)) {
-      const group = [node]
-      let next = index + 1
-      while (next < nodes.length) {
-        const candidate = nodes[next]
-        if (!(candidate instanceof HTMLElement) || !candidate.classList.contains('cm-md-blockquote')) break
-        group.push(candidate)
-        next += 1
-      }
-      quoteEnd = next
-      // 只重建带列表归属的引用；普通引用保留既有处理，整段只扫描一次。
-      if (group.some(line => listContext(line))) {
-        const inner = group.map(line => {
-          const clone = line.cloneNode(true) as HTMLElement
-          clone.classList.remove('cm-md-blockquote')
-          return clone
-        })
-        html += `<blockquote>${blocksHTML(inner, ownerDepth, wrapTables)}</blockquote>`
-        index = next
-        continue
-      }
+    // 谁在语法树里更靠外，就先生成谁。每层引用用自身起点分组。
+    const quote = nextQuote(node, ownerDepth, quoteDepth)
+    if (quote !== undefined) {
+      let end = index + 1
+      while (end < nodes.length && nextQuote(nodes[end], ownerDepth, quoteDepth) === quote) end++
+      const body = blocksHTML(nodes.slice(index, end), wrapTables, ownerDepth, quoteDepth + 1)
+      if (body) html += `<blockquote>${body}</blockquote>`
+      index = end
+      continue
     }
-    if (context && context.path.length > ownerDepth + 1) {
+    if (context && context.length > ownerDepth + 1) {
       const group = [node]
       while (++index < nodes.length) {
-        if ((listContext(nodes[index])?.path.length ?? 0) <= ownerDepth + 1) break
+        if ((listContext(nodes[index])?.length ?? 0) <= ownerDepth + 1 ||
+            nextQuote(nodes[index], ownerDepth, quoteDepth) !== undefined) break
         group.push(nodes[index])
       }
       // 从子列表跨到父项的下一项，仍须保留共同外层；只选子项则不补未选父层。
       const depth = ownerDepth < 0
-        ? group.reduce((min, part) => Math.min(min, listContext(part)!.path.length - 1), context.path.length - 1)
+        ? group.reduce((min, part) => Math.min(min, listContext(part)!.length - 1), context.length - 1)
         : ownerDepth + 1
-      html += renderOwnedList(group, depth, wrapTables)
+      html += renderOwnedList(group, depth, quoteDepth, wrapTables)
       continue
     }
     if (!isLineElement(node)) {
@@ -438,6 +430,8 @@ function blocksHTML(nodes: Node[], ownerDepth = -1, wrapTables = false): string 
       while (next < nodes.length) {
         const candidate = nodes[next]
         if (!(candidate instanceof HTMLElement) || lineKind(candidate, !listContext(candidate)) !== kind ||
+            nextQuote(candidate, ownerDepth, quoteDepth) !== undefined ||
+            (kind === 'code' && candidate.dataset.codeBlock !== node.dataset.codeBlock) ||
             (kind === 'p' && candidate.dataset.listParagraph !== paragraph)) break
         group.push(candidate)
         next += 1
@@ -487,5 +481,5 @@ export function selectionHTMLFrom(fragment: DocumentFragment): string {
 
 /** 整篇文档 → 干净的 HTML。导出 HTML 用它。 */
 export function documentHTMLFrom(root: HTMLElement): string {
-  return blocksHTML(tableLines(Array.from(root.children)), -1, true)
+  return blocksHTML(tableLines(Array.from(root.children)), true)
 }

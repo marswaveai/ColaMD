@@ -358,8 +358,8 @@ const MEASURE = `(() => {
         // #154：代码块的底色必须画在选区层下面。底色若压在上面，代码块里选中
         // 看不到高亮，只有代码块两侧多出一条色带。
         lineBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0]).backgroundColor : null,
-        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').backgroundColor : null,
-        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').zIndex : null,
+        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').backgroundColor : null,
+        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').zIndex : null,
         selLayerZ: document.querySelector('.cm-selectionLayer')
           ? getComputedStyle(document.querySelector('.cm-selectionLayer')).zIndex
           : null
@@ -1074,7 +1074,7 @@ async function checkQuotedCodeBlock(renderer) {
       const lum = (value) => { const [r, g, b] = rgb(value).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
       const text = getComputedStyle(line).color
       const lineBg = getComputedStyle(line).backgroundColor
-      const codeBg = getComputedStyle(line, '::before').backgroundColor
+      const codeBg = getComputedStyle(line, '::after').backgroundColor
       const [hi, lo] = [lum(text), lum(codeBg)].sort((a, b) => b - a)
       return JSON.stringify({ text, codeBg, lineBg, quote: line.classList.contains('cm-md-blockquote'), contrast: Math.round((hi + 0.05) / (lo + 0.05) * 10) / 10 })
     })()`))
@@ -1197,6 +1197,40 @@ async function checkListTableExport(renderer) {
     })()`))
     check('列表外段落保留行首空格', ordinaryResult.paragraph === '  保留段首空格' && ordinaryResult.unchanged, ordinaryResult.html)
     check('普通引用保留段落边界', JSON.stringify(ordinaryResult.quoted) === JSON.stringify(['引用第一行','引用第二行']), ordinaryResult.html)
+    for (const [name, source, expected, copied] of [
+      // 从头选到尾是选中了整个块，复制和导出一样保留最外层的引用与列表
+      ['引用每层有独立结构', '> 甲\n>\n> > 乙\n>\n> 丙', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>'],
+      ['整选多层引用保留内层', '> > 甲\n> >\n> > 乙', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>'],
+      ['列表项内的引用留在原项', '- 甲\n\n  > 乙', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>'],
+      ['缩进代码保持字面内容和换行', '    7. 甲\n    9. 乙', '<pre><code>7. 甲\n9. 乙</code></pre>', null],
+      ['没有闭合围栏时保留最后一行', '`\x60\x60\n甲\n乙', '<pre><code>甲\n乙</code></pre>', null],
+      ['转义引用符号只输出正文字符', '> > \\> 甲', '<blockquote><blockquote><p>&gt; 甲</p></blockquote></blockquote>', null],
+    ]) {
+      const got = await evaluate(renderer, `(() => {
+        const v = __listExportView, source = ${JSON.stringify(source)}
+        v.setState(v.state.constructor.create({ doc: source, extensions: v.state.config.base }))
+        const html = window.__colamdExportDocumentHTML()
+        v.dispatch({ selection: { anchor: 0, head: source.length } })
+        const data = new DataTransfer()
+        v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+        return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', ''), source: v.state.doc.toString() }
+      })()`)
+      check(name, got.html === expected && (copied === null || got.copied === copied) && got.source === source, JSON.stringify(got))
+    }
+    const mixed = '> - 父文\n>\n>   > - 子文\n>   > - 次文'
+    const mixedResult = await evaluate(renderer, `(() => {
+      const v = __listExportView, doc = ${JSON.stringify(mixed)}
+      v.setState(v.state.constructor.create({ doc, extensions: v.state.config.base }))
+      const html = window.__colamdExportDocumentHTML()
+      v.dispatch({ selection: { anchor: doc.indexOf('父文'), head: doc.length } })
+      const data = new DataTransfer()
+      v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+      return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', '') }
+    })()`)
+    check('列表包引用再包列表时保留两个子项',
+      mixedResult.html === '<blockquote><ul><li><p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote></li></ul></blockquote>', mixedResult.html)
+    check('局部复制省略外层列表及引用后，内层的两个子项仍独立',
+      mixedResult.copied === '<p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote>', mixedResult.copied)
   } finally {
     await evaluate(renderer, `__listExportView.setState(__listExportState); delete window.__listExportState; delete window.__listExportView; true`)
   }
@@ -1314,10 +1348,10 @@ async function checkTyping() {
     await insert('丙')
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('列表行行首退格不把两行粘起来', (await docText()) === '- 甲\n- 乙\n丙', JSON.stringify(await docText()))
+    check('列表非首项行首退格成上一项续段，不把两行粘起来', (await docText()) === '- 甲\n- 乙\n\n  丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 5. 有序列表：回车续号；非首项行首退格合并到上一行，首项行首退格取消格式且下面归 1.
+    // 5. 有序列表：回车续号；非首项行首退格合并为上一项续段，首项行首退格取消格式且下面归 1.
     await insert('1. 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('乙')
@@ -1326,28 +1360,28 @@ async function checkTyping() {
     check('有序列表回车自动续号', (await docText()) === '1. 甲\n2. 乙\n3. 丙', JSON.stringify(await docText()))
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表非首项行首退格合并到上一项', (await docText()) === '1. 甲\n2. 乙丙', JSON.stringify(await docText()))
+    check('有序列表非首项行首退格成上一项续段', (await docText()) === '1. 甲\n2. 乙\n\n   丙', JSON.stringify(await docText()))
+    await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙丙', JSON.stringify(await docText()))
+    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙\n\n   丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 6. 空条目上再按一次回车：退出列表（官方命令默认会在空条目上方插一个空行，
-    //    Obsidian 与 Typora 都是直接退出，所以这里关掉了 nonTightLists）
+    // 6. 空条目上再按一次回车：退出列表，和后面的正文隔开。
     await insert('- 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await pressKey(renderer, 'Enter', 'Enter', 13)
-    check('空列表项上回车退出列表', (await docText()) === '- 甲\n', JSON.stringify(await docText()))
+    check('空列表项上回车退出列表', (await docText()) === '- 甲\n\n', JSON.stringify(await docText()))
     await insert('正文')
     const exitedClasses = await lineClasses()
-    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
+    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(exitedClasses)}`)
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('第二段')
     const nextParaClasses = await lineClasses()
     check('退出列表后继续回车仍然是普通段落',
-      (await docText()) === '- 甲\n正文\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '- 甲\n\n正文\n\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(nextParaClasses)}`)
     await clearDoc()
 
@@ -1362,11 +1396,11 @@ async function checkTyping() {
     await insert('1.')
     const pendingNumClasses = await lineClasses()
     check('敲 1. 尚未敲空格时不提前重排也不缩进',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(pendingNumClasses)}`)
     await insert(' 新表')
     check('隔了普通正文再起有序列表从 1. 开始',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(await lineClasses())}`)
     await clearDoc()
 
