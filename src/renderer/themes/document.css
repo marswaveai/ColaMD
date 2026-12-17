@@ -18,6 +18,8 @@
   font-size: 16px;
   line-height: 1.75;
   word-wrap: break-word;
+  /* 制表符宽度与编辑器一致：正文 4 列，代码 2 列。 */
+  tab-size: 4;
 }
 
 .colamd-document h1,
@@ -75,11 +77,12 @@
 
 .colamd-document pre {
   margin: 1em 0;
-  padding: 14px 16px;
+  padding: 0.875em;
   border-radius: 6px;
   background: var(--code-block-bg);
   color: var(--code-block-text, var(--text-color));
   overflow-x: auto;
+  tab-size: 2;
 }
 
 .colamd-document pre code {
@@ -91,9 +94,11 @@
 
 .colamd-document blockquote {
   margin: 1em 0;
-  padding: 0.1em 0 0.1em 1em;
+  --li-base: 16px;
+  padding: 0.1em 16px 0.1em var(--li-base);
   border-left: 4px solid var(--blockquote-border);
-  color: var(--text-secondary, var(--text-muted));
+  color: var(--text-color);
+  background: var(--blockquote-bg, transparent);
 }
 
 .colamd-document blockquote p {
@@ -103,12 +108,40 @@
 .colamd-document ul,
 .colamd-document ol {
   margin: 0.75em 0;
-  padding-left: 1.6em;
+  padding-left: 0;
+  list-style: none;
 }
 
 .colamd-document li {
+  --li-hang: var(--li-bullet-w);
   margin: 0.3em 0;
+  position: relative;
+  padding-left: var(--li-hang);
 }
+
+/* 先抵消父项的悬挂，再按整格缩进。两项合算会在每层累积亚像素舍入误差。 */
+.colamd-document li :is(ul, ol) {
+  margin-left: calc(-1 * var(--li-hang));
+  padding-left: var(--li-step);
+}
+
+.colamd-document ol > li { --li-hang: var(--li-ordered-1); }
+.colamd-document li[data-digits="2"] { --li-hang: var(--li-ordered-2); }
+.colamd-document li[data-digits="3"] { --li-hang: var(--li-ordered-3); }
+.colamd-document li[data-digits="4"] { --li-hang: var(--li-ordered-4); }
+.colamd-document li::before { content: '•'; }
+.colamd-document li::before,
+.colamd-document .colamd-task {
+  position: absolute;
+  left: 0;
+  width: var(--li-hang);
+}
+.colamd-document ol > li::before {
+  content: counter(list-item) '.';
+  font-variant-numeric: tabular-nums;
+}
+.colamd-document li[data-task] { --li-hang: var(--li-task-w); }
+.colamd-document li[data-task]::before { content: none; }
 
 .colamd-document hr {
   margin: 2em 0;

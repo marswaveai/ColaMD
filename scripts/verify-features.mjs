@@ -49,6 +49,7 @@ function fixture() {
     '',
     '普通段落，含 **加粗**、*斜体*、~~删除线~~、`行内代码`、==高亮==、',
     '[链接文字](https://example.com/a) 和 [站内跳转](#一级标题)。',
+    '[相对链接](neighbor.html) 和 [普通文字](example-unsupported:sample)。',
     '',
     'NEEL 前半段的锚点。',
     '',
@@ -358,8 +359,8 @@ const MEASURE = `(() => {
         // #154：代码块的底色必须画在选区层下面。底色若压在上面，代码块里选中
         // 看不到高亮，只有代码块两侧多出一条色带。
         lineBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0]).backgroundColor : null,
-        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').backgroundColor : null,
-        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::before').zIndex : null,
+        underBg: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').backgroundColor : null,
+        underZ: (block[1] || block[0]) ? getComputedStyle(block[1] || block[0], '::after').zIndex : null,
         selLayerZ: document.querySelector('.cm-selectionLayer')
           ? getComputedStyle(document.querySelector('.cm-selectionLayer')).zIndex
           : null
@@ -389,6 +390,20 @@ const MEASURE = `(() => {
         : ''
       return {
         size: out.length,
+        listGeometry: (() => {
+          const article = document.createElement('article')
+          article.className = 'colamd-document'
+          article.innerHTML = '<ul><li>甲<ul><li>乙<ul><li>丙</li></ul></li></ul></li></ul>'
+          document.body.appendChild(article)
+          const left = article.firstChild.getBoundingClientRect().left
+          const positions = [...article.querySelectorAll('li')].map(li => {
+            const range = document.createRange()
+            range.selectNodeContents(li.firstChild)
+            return [li.getBoundingClientRect().left - left, range.getBoundingClientRect().left - left]
+          })
+          article.remove()
+          return positions
+        })(),
         codeColor: (() => {
           const article = document.createElement('article')
           article.className = 'colamd-document'
@@ -404,6 +419,8 @@ const MEASURE = `(() => {
         img: /<img[^>]+src/i.test(out),
         mermaid: q('.cm-md-mermaid-ready svg').some((svg) => out.includes(svg.outerHTML)),
         anchor: /<a[^>]+href/i.test(out),
+        safeLinks: out.includes('href="https://example.com/a"') && out.includes('href="#一级标题"') &&
+          out.includes('href="neighbor.html"') && out.includes('普通文字') && !out.includes('example-unsupported:'),
         list: /<ul>|<ol>/i.test(out),
         code: /<pre><code>/i.test(out),
         // 这段代码住在模板字符串里，反引号和反斜杠都得再转一层（下面 rgba 那条同理）
@@ -1074,7 +1091,7 @@ async function checkQuotedCodeBlock(renderer) {
       const lum = (value) => { const [r, g, b] = rgb(value).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
       const text = getComputedStyle(line).color
       const lineBg = getComputedStyle(line).backgroundColor
-      const codeBg = getComputedStyle(line, '::before').backgroundColor
+      const codeBg = getComputedStyle(line, '::after').backgroundColor
       const [hi, lo] = [lum(text), lum(codeBg)].sort((a, b) => b - a)
       return JSON.stringify({ text, codeBg, lineBg, quote: line.classList.contains('cm-md-blockquote'), contrast: Math.round((hi + 0.05) / (lo + 0.05) * 10) / 10 })
     })()`))
@@ -1197,6 +1214,43 @@ async function checkListTableExport(renderer) {
     })()`))
     check('列表外段落保留行首空格', ordinaryResult.paragraph === '  保留段首空格' && ordinaryResult.unchanged, ordinaryResult.html)
     check('普通引用保留段落边界', JSON.stringify(ordinaryResult.quoted) === JSON.stringify(['引用第一行','引用第二行']), ordinaryResult.html)
+    for (const [name, source, expected, copied] of [
+      // 从头选到尾是选中了整个块，复制和导出一样保留最外层的引用与列表
+      ['引用每层有独立结构', '> 甲\n>\n> > 乙\n>\n> 丙', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>', '<blockquote><p>甲</p><blockquote><p>乙</p></blockquote><p>丙</p></blockquote>'],
+      ['整选多层引用保留内层', '> > 甲\n> >\n> > 乙', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>', '<blockquote><blockquote><p>甲</p><p>乙</p></blockquote></blockquote>'],
+      ['列表项内的引用留在原项', '- 甲\n\n  > 乙', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>', '<ul><li><p>甲</p><blockquote><p>乙</p></blockquote></li></ul>'],
+      ['缩进代码保持字面内容和换行', '    7. 甲\n    9. 乙', '<pre><code>7. 甲\n9. 乙</code></pre>', null],
+      ['没有闭合围栏时保留最后一行', '`\x60\x60\n甲\n乙', '<pre><code>甲\n乙</code></pre>', null],
+      ['转义引用符号只输出正文字符', '> > \\> 甲', '<blockquote><blockquote><p>&gt; 甲</p></blockquote></blockquote>', null],
+      ['列表里的代码只保留代码自己的缩进', '- 甲\n\n  ```\n  \tT1\n    T2\n  ```', '<ul><li><p>甲</p><pre><code>\tT1\n  T2</code></pre></li></ul>', null],
+      ['引用里的代码保留制表符', '> 甲\n>\n> ```\n> \tT\n> ```', '<blockquote><p>甲</p><pre><code>\tT</code></pre></blockquote>', null],
+      ['正文制表符保留留白，零宽保护字符不导出', '\u200b\t首\n\n中\t间', '<p><span style="white-space: pre">\t</span>首</p><p>中<span style="white-space: pre">\t</span>间</p>', null],
+    ]) {
+      const got = await evaluate(renderer, `(() => {
+        const v = __listExportView, source = ${JSON.stringify(source)}
+        v.setState(v.state.constructor.create({ doc: source, extensions: v.state.config.base }))
+        const html = window.__colamdExportDocumentHTML()
+        v.dispatch({ selection: { anchor: 0, head: source.length } })
+        const data = new DataTransfer()
+        v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+        return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', ''), source: v.state.doc.toString() }
+      })()`)
+      check(name, got.html === expected && (copied === null || got.copied === copied) && got.source === source, JSON.stringify(got))
+    }
+    const mixed = '> - 父文\n>\n>   > - 子文\n>   > - 次文'
+    const mixedResult = await evaluate(renderer, `(() => {
+      const v = __listExportView, doc = ${JSON.stringify(mixed)}
+      v.setState(v.state.constructor.create({ doc, extensions: v.state.config.base }))
+      const html = window.__colamdExportDocumentHTML()
+      v.dispatch({ selection: { anchor: doc.indexOf('父文'), head: doc.length } })
+      const data = new DataTransfer()
+      v.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }))
+      return { html, copied: data.getData('text/html').replace('<meta name="generator" content="ColaMD">', '') }
+    })()`)
+    check('列表包引用再包列表时保留两个子项',
+      mixedResult.html === '<blockquote><ul><li><p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote></li></ul></blockquote>', mixedResult.html)
+    check('局部复制省略外层列表及引用后，内层的两个子项仍独立',
+      mixedResult.copied === '<p>父文</p><blockquote><ul><li>子文</li><li>次文</li></ul></blockquote>', mixedResult.copied)
   } finally {
     await evaluate(renderer, `__listExportView.setState(__listExportState); delete window.__listExportState; delete window.__listExportView; true`)
   }
@@ -1314,10 +1368,10 @@ async function checkTyping() {
     await insert('丙')
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('列表行行首退格不把两行粘起来', (await docText()) === '- 甲\n- 乙\n丙', JSON.stringify(await docText()))
+    check('列表非首项行首退格成上一项续段，不把两行粘起来', (await docText()) === '- 甲\n- 乙\n\n  丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 5. 有序列表：回车续号；非首项行首退格合并到上一行，首项行首退格取消格式且下面归 1.
+    // 5. 有序列表：回车续号；非首项行首退格合并为上一项续段，首项行首退格取消格式且下面归 1.
     await insert('1. 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('乙')
@@ -1326,28 +1380,28 @@ async function checkTyping() {
     check('有序列表回车自动续号', (await docText()) === '1. 甲\n2. 乙\n3. 丙', JSON.stringify(await docText()))
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表非首项行首退格合并到上一项', (await docText()) === '1. 甲\n2. 乙丙', JSON.stringify(await docText()))
+    check('有序列表非首项行首退格成上一项续段', (await docText()) === '1. 甲\n2. 乙\n\n   丙', JSON.stringify(await docText()))
+    await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'ArrowUp', 'ArrowUp', 38)
     await pressKey(renderer, 'Home', 'Home', 36)
     await pressKey(renderer, 'Backspace', 'Backspace', 8)
-    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙丙', JSON.stringify(await docText()))
+    check('有序列表首项行首退格取消格式且下方归 1.', (await docText()) === '甲\n1. 乙\n\n   丙', JSON.stringify(await docText()))
     await clearDoc()
 
-    // 6. 空条目上再按一次回车：退出列表（官方命令默认会在空条目上方插一个空行，
-    //    Obsidian 与 Typora 都是直接退出，所以这里关掉了 nonTightLists）
+    // 6. 空条目上再按一次回车：退出列表，和后面的正文隔开。
     await insert('- 甲')
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await pressKey(renderer, 'Enter', 'Enter', 13)
-    check('空列表项上回车退出列表', (await docText()) === '- 甲\n', JSON.stringify(await docText()))
+    check('空列表项上回车退出列表', (await docText()) === '- 甲\n\n', JSON.stringify(await docText()))
     await insert('正文')
     const exitedClasses = await lineClasses()
-    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
+    check('退出列表后打的是普通段落', (await docText()) === '- 甲\n\n正文' && !exitedClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(exitedClasses)}`)
     await pressKey(renderer, 'Enter', 'Enter', 13)
     await insert('第二段')
     const nextParaClasses = await lineClasses()
     check('退出列表后继续回车仍然是普通段落',
-      (await docText()) === '- 甲\n正文\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '- 甲\n\n正文\n\n第二段' && !nextParaClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(nextParaClasses)}`)
     await clearDoc()
 
@@ -1362,11 +1416,11 @@ async function checkTyping() {
     await insert('1.')
     const pendingNumClasses = await lineClasses()
     check('敲 1. 尚未敲空格时不提前重排也不缩进',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1.' && !pendingNumClasses.at(-1).includes('cm-md-li'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(pendingNumClasses)}`)
     await insert(' 新表')
     check('隔了普通正文再起有序列表从 1. 开始',
-      (await docText()) === '1. 甲\n2. 乙\n普通正文\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
+      (await docText()) === '1. 甲\n2. 乙\n\n普通正文\n\n1. 新表' && (await lineClasses()).at(-1).includes('cm-md-li-0'),
       `文档=${JSON.stringify(await docText())} 行类=${JSON.stringify(await lineClasses())}`)
     await clearDoc()
 
@@ -1540,6 +1594,7 @@ function main() {
         m.exportHtml.strong && m.exportHtml.em && m.exportHtml.anchor && m.exportHtml.list &&
         m.exportHtml.code && m.exportHtml.table && m.exportHtml.quote && m.exportHtml.heading,
         `strong=${m.exportHtml.strong} em=${m.exportHtml.em} a=${m.exportHtml.anchor} ul=${m.exportHtml.list} pre=${m.exportHtml.code} table=${m.exportHtml.table} quote=${m.exportHtml.quote} h1=${m.exportHtml.heading}`)
+      check('导出的 HTML 保留网页、锚点和相对链接，未知协议只保留文字', m.exportHtml.safeLinks)
       check('导出的 HTML 代码块不残留收尾反引号', m.exportHtml.codeFenceFree === true, 'pre code 里无 ``` 残留')
       // #199：块级 widget 不能用上下外边距占位，且屏幕上每一行的位置必须等于 CodeMirror
       // 记的位置，否则鼠标点正文时光标落到下一行。
@@ -1551,6 +1606,9 @@ function main() {
         `cm-md 类名残留=${m.exportHtml.cmClass}[${m.exportHtml.cmClassNames}] cm-line 残留=${m.exportHtml.cmLine} 属性区残留=${m.exportHtml.frontmatter}`)
       check('导出的 HTML 保留 Mermaid 图表', m.exportHtml.mermaid === true, 'HTML 中缺少编辑器已渲染的 SVG')
       check('导出的 HTML 带图片', m.exportHtml.img === true, `img=${m.exportHtml.img} 长度=${m.exportHtml.size}`)
+      check('HTML 列表首层顶格、每层 1.5em、正文悬挂 1.05em',
+        m.exportHtml.listGeometry.every(([marker, text], depth) =>
+          marker === depth * 24 && Math.abs(text - marker - 16.8) < 0.02), JSON.stringify(m.exportHtml.listGeometry))
       check('HTML 导出代码文字沿用编辑器配色', m.exportHtml.codeColor.exported === m.exportHtml.codeColor.editor,
         `导出=${m.exportHtml.codeColor.exported} 编辑器=${m.exportHtml.codeColor.editor}`)
 

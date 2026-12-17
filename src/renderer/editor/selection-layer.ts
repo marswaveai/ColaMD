@@ -13,6 +13,7 @@
 
 import { EditorSelection, type Extension, type SelectionRange } from '@codemirror/state'
 import { Direction, EditorView, RectangleMarker, drawSelection, layer } from '@codemirror/view'
+import { hiddenFenceTailAt } from './live-preview'
 import { inParagraphSeparator } from './paragraph-layout'
 
 const SPECIAL_BLOCK_SELECTOR = '.cm-md-table-widget, .cm-md-mermaid, .cm-md-math-block, .cm-md-html-block'
@@ -74,6 +75,10 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
 
     // 折叠进上一段的源码行可能还带有引用标记或缩进，不单独画选区。
     if (inParagraphSeparator(view.state, line.from)) continue
+    // 收起的围栏行映射到上一行代码的末尾，重复绘制会让行尾选区加深。
+    // 空块仍保留输入行，atomEnd 还可能包含下一行的起点。
+    const tail = hiddenFenceTailAt(view.state, line.from)
+    if (tail && (!tail.empty || tail.draft) && line.from > tail.codeEnd && line.from <= tail.fenceEnd) continue
     const lineEl = lineElementAt(view, segFrom)
     if (!lineEl) continue
 
@@ -106,8 +111,8 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
     const style = getComputedStyle(lineEl)
     const padLeft = Number.parseFloat(style.paddingLeft) || 0
     const padRight = Number.parseFloat(style.paddingRight) || 0
-    const wrapLeft = lineRect.left + padLeft
-    const lineRight = lineRect.right - padRight
+    const wrapLeft = lineRect.left + (Number.parseFloat(style.borderLeftWidth) || 0) + padLeft
+    const lineRight = lineRect.right - (Number.parseFloat(style.borderRightWidth) || 0) - padRight
     const continuesPastLine = to > line.to
 
     // 被选区整体跨过的独立空行

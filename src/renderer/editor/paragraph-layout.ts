@@ -6,7 +6,8 @@ import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
 import { relocateCursor, verticalGoal } from './vertical-cursor'
-import { countQuotes, parseListLine, QUOTE_PREFIX_RE } from './list-model'
+import { countQuotes, isDeeperEmptyQuote, lineTextOffset, parseListLine, QUOTE_PREFIX_RE, structuralPrefixLength } from './list-model'
+import { quoteLineAttributes } from './live-preview'
 
 interface Block {
   from: number
@@ -57,16 +58,30 @@ const separatorWidget = new Separator()
 
 // 复杂块有自己的内边距和 widget，不能用通用行 padding 覆盖。
 class BlockSpace extends WidgetType {
-  constructor(readonly heading: number, readonly quoted = false) { super() }
-  eq(other: BlockSpace): boolean { return other.heading === this.heading && other.quoted === this.quoted }
+  constructor(readonly heading: number, readonly quote: { className: string; style: string } | null = null) { super() }
+  eq(other: BlockSpace): boolean {
+    return other.heading === this.heading && other.quote?.className === this.quote?.className && other.quote?.style === this.quote?.style
+  }
   toDOM(): HTMLElement {
     const space = document.createElement('div')
-    // 引用里的留白带着引用竖线和底色，否则竖线在块之间断开。
+    // 引用里的留白带着和引用行相同的竖线、底色和嵌套几何，否则竖线在块之间断开或错位。
     space.className = 'cm-md-block-space' + (this.heading ? ` cm-md-after-heading${this.heading}` : '')
-      + (this.quoted ? ' cm-md-blockquote' : '')
+      + (this.quote ? ` ${this.quote.className}` : '')
+    if (this.quote) space.setAttribute('style', this.quote.style)
     space.setAttribute('aria-hidden', 'true')
     return space
   }
+}
+
+/** 块所在的最内层引用的行样式；不在引用里时为 null。 */
+function spaceQuote(state: EditorState, block: SyntaxNode): { className: string; style: string } | null {
+  for (let parent = block.parent; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote') {
+      const { className, style, spaceClass } = quoteLineAttributes(state, parent)
+      return { className: [className, spaceClass].filter(Boolean).join(' '), style }
+    }
+  }
+  return null
 }
 
 /** 内部可以再分块的容器，以及它们里面不算块的标记节点。 */
@@ -244,7 +259,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
       if (to > from) {
         // 空段那一行的 `>`、缩进也藏在分隔里：光标停在它们后面，退格就是撤掉这个空段。
         const next = line < toLine || (after?.tail && line === toLine) ? state.doc.line(line) : null
-        gaps.push({ from, to, right: to + 1 + (next ? /^[ \t>]*/.exec(next.text)![0].length : 0) })
+        gaps.push({ from, to, right: to + 1 + (next ? structuralPrefixLength(state.doc, syntaxTree(state), next) : 0) })
         decorations.push({ from, to, value: Decoration.replace({ widget: separatorWidget }) })
       }
       if (line < toLine) empty(line)
@@ -273,7 +288,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
       if (SPACED_BLOCKS.has(child.name)) {
         decorations.push({
           from: block.from, to: block.from,
-          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
+          value: Decoration.widget({ widget: new BlockSpace(emptyParagraph ? 0 : last.heading, inQuote ? spaceQuote(state, child) : null), block: child.name !== 'Table' || hasBlockWrapper(state, child.from), side: -1 }),
         })
       } else {
         const classes = ['cm-md-flow-paragraph', !emptyParagraph && last.heading ? `cm-md-after-heading${last.heading}` : ''].filter(Boolean).join(' ')
@@ -311,7 +326,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
   const reach = (lineNumber: number): void => {
     const line = state.doc.line(lineNumber)
     const gap = gaps.at(-1)
-    const prefix = /^[ \t>]*/.exec(line.text)![0].length
+    const prefix = structuralPrefixLength(state.doc, syntaxTree(state), line)
     if (gap && gap.right === line.from && prefix) gap.right = line.from + prefix
   }
   if (plan.container) {
@@ -442,7 +457,8 @@ const blankText = (text: string) => /^[ \t>]*$/.test(text)
 function layoutBlock(state: EditorState, node: SyntaxNode): Block {
   const first = state.doc.lineAt(node.from)
   const heading = /^ATXHeading([1-6])$/.exec(node.name)
-  const marker = heading ? /^ {0,3}#{1,6}[ \t]+/.exec(first.text) : null
+  // 只算 `#` 和一个分隔空格；多打的空格是标题正文里的字，光标能停进去、一次删一个。
+  const marker = heading ? /^ {0,3}#{1,6}[ \t]/.exec(first.text) : null
   // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
   let last = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
   // 松散列表的项会把后面的分隔空行包进来，块终点按最后一行有字的行算。
@@ -672,6 +688,22 @@ export function inParagraphSeparator(state: EditorState, pos: number): boolean {
   return !!gap?.value && gap.from < pos && pos <= gap.from + gap.value.hidden
 }
 
+/** 包含 pos 的块公式（含两端定界符），没有返回 null。 */
+export function blockMathAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  const math = state.field(paragraphLayoutField, false)?.protection.math
+  if (!math?.length) return null
+  const range = math[firstEndingAtOrAfter(math, pos)]
+  return range && range.from <= pos ? range : null
+}
+
+/** Delete 等按键取下一条可见行的起点，分隔中藏着的源码行不算。 */
+export function separatedLineAfter(state: EditorState, pos: number): number | undefined {
+  const layout = state.field(paragraphLayoutField, false)
+  if (!layout) return
+  return findRange(layout.gaps, pos, pos, (from, _right, mark) =>
+    from === pos ? from + mark.hidden + 1 : undefined)
+}
+
 // atomicRanges 管方向键；这里只修正直接交互产生的单光标落点。
 // 程序定位、历史恢复和多选区的精确位置由调用方负责，不能按主光标猜方向。
 const visibleSelection = EditorState.transactionFilter.of(tr => {
@@ -751,8 +783,10 @@ function softBreakAt(state: EditorState, pos: number) {
   if (number <= 1 || number > state.doc.lines) return null
   const next = state.doc.line(number)
   const prefix = QUOTE_PREFIX_RE.exec(next.text)?.[0] ?? ''
-  const to = next.from + prefix.length
-  if (pos !== line.to && pos !== to) return null
+  // 续行正文前的空白不产生缩进：光标在这段空白里也按行首断开，空白不带到新段落，否则会变成缩进代码。
+  const after = next.from + prefix.length
+  const to = next.from + lineTextOffset(next.text)
+  if (pos !== line.to && (pos < after || pos > to)) return null
 
   const from = next.from - 1
   if (hiddenRangeAt(state, next.from) || state.field(paragraphLayoutField).protected
@@ -821,6 +855,7 @@ function separatorBackspace(view: EditorView): boolean {
   const gap = findRange(state.field(paragraphLayoutField).gaps, range.head, range.head,
     (from, right, mark) => right === range.head ? gapOf(from, right, mark) : undefined)
   if (!gap || !/^\n[ \t>\n]*$/.test(state.doc.sliceString(gap.from, gap.right))) return false
+  if (isDeeperEmptyQuote(state.doc, state.doc.lineAt(range.head).number)) return false
   view.dispatch({
     changes: { from: gap.from, to: gap.right },
     selection: { anchor: gap.from }, userEvent: 'delete.backward', scrollIntoView: true,

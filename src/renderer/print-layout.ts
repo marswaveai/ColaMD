@@ -12,10 +12,11 @@
 // 怎么让它渲染整篇：CodeMirror 自己有一个「正在打印」的开关，打开时视口就是整篇
 // （`ViewState.printing` → `fullPixelRange`，见 @codemirror/view 的 measure）。
 // 它没有公开 API：CM6 只在收到打印媒体查询变化时自己打开，而 printToPDF 的媒体切换是
-// 异步的，等不到。所以这里直接开，导出结束再还原；拿不到内部字段时安全失败，
-// 导出退回原来的行为（宁可少渲染，不要崩）。
+// 异步的，等不到。所以这里直接开，导出结束再还原。渲染或语法解析仍未完成时，不导出残缺正文。
 
+import { forceParsing, syntaxTree } from '@codemirror/language'
 import { getEditorScroller, getEditorView } from './editor/editor'
+import { decorationsRefreshEffect } from './editor/live-preview'
 
 const STYLE_ID = 'colamd-paper-layout'
 /** 纸上的标记类。与 `exporting` 分开：那个管「藏起光标与属性区」，这个管「摊平」。 */
@@ -25,6 +26,8 @@ const RENDER_TIMEOUT_MS = 5000
 
 let styleEl: HTMLStyleElement | null = null
 let savedScrollTop = 0
+let savedScrollLeft = 0
+let copyRenders = 0
 
 // 选择器带上 `body.paper`：CodeMirror 的 baseTheme 是运行时注入到 <head> 末尾的，
 // 同为单类时它永远排在后面；加高优先级才盖得住。
@@ -35,57 +38,77 @@ body.${PAPER_CLASS} #editor .cm-scroller { display: block !important; height: au
 `
 
 /** CodeMirror 内部那个「视口不受限」的开关。 */
-type PrintableViewState = { printing?: boolean }
+type PrintableViewState = { printing?: boolean; lineGaps?: readonly unknown[] }
 
-function nextFrame(): Promise<void> {
+// 隐藏窗口可能暂停动画帧，超时必须仍然能结束等待。
+function nextFrame(deadline: number): Promise<void> {
   return new Promise((resolve) => {
-    requestAnimationFrame(() => resolve())
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+    const timer = setTimeout(() => {
+      cancelAnimationFrame(frame)
+      resolve()
+    }, Math.max(0, deadline - performance.now()))
   })
 }
 
-/**
- * 视口里渲染出来的范围是否已经盖住整篇。
- *
- * 不用「数 `.cm-line` 元素」判：表格、mermaid、属性区这些块是把好几行换成**一个**元素的，
- * 元素个数天然少于行数（实测 166 行的文档只有 164 个 `.cm-line`），拿它当判据会永远等不到。
- * `visibleRanges` 是 CodeMirror 自己的「已渲染区间」，它盖到文末才算真的渲染完了。
- */
+function printableViewState(view: NonNullable<ReturnType<typeof getEditorView>>): PrintableViewState | undefined {
+  return (view as unknown as { viewState?: PrintableViewState }).viewState
+}
+
 function fullyRendered(): boolean {
   const view = getEditorView()
-  if (!view) return true
-  const ranges = view.visibleRanges
-  if (ranges.length === 0) return false
-  return ranges[0].from === 0 && ranges[ranges.length - 1].to >= view.state.doc.length
+  if (!view) return false
+  // visibleRanges deliberately skips long replacement decorations such as a
+  // frontmatter block or a table, even when the whole viewport is rendered.
+  return view.viewport.from === 0 && view.viewport.to === view.state.doc.length
+    && !printableViewState(view)?.lineGaps?.length
+    && !view.contentDOM.querySelector(':scope > .cm-gap')
+    && syntaxTree(view.state).length >= view.state.doc.length
 }
 
 /** 打开/关闭「渲染整篇」。返回 false 表示拿不到内部开关。 */
 function setFullRender(on: boolean): boolean {
   const view = getEditorView()
   if (!view) return false
-  const viewState = (view as unknown as { viewState?: PrintableViewState }).viewState
+  const viewState = printableViewState(view)
   if (!viewState || typeof viewState.printing !== 'boolean') return false
   viewState.printing = on
   view.requestMeasure()
   return true
 }
 
-/**
- * 让编辑器把整篇渲染出来，并等它渲染完。
- *
- * 数分页、量页高、取快照、打印之前都要走这一步，否则量到的是「当前视口」而不是整篇。
- * 返回 false 表示当前没有编辑器（比如源模式），调用方照旧继续。
- */
-export async function renderWholeDocument(): Promise<boolean> {
-  const ok = setFullRender(true)
-  await nextFrame()
-  const deadline = Date.now() + RENDER_TIMEOUT_MS
-  while (!fullyRendered() && Date.now() < deadline) await nextFrame()
-  return ok
+async function waitForFullRender(isCurrent: () => boolean, waitForDiagrams = false): Promise<boolean> {
+  const view = getEditorView()
+  if (!view || !setFullRender(true)) return false
+  const doc = view.state.doc
+  let needsRefresh = syntaxTree(view.state).length < doc.length
+  const deadline = performance.now() + RENDER_TIMEOUT_MS
+  while (isCurrent() && view.state.doc === doc && performance.now() < deadline) {
+    if (needsRefresh && !view.composing && forceParsing(view, doc.length, 20)) {
+      // The parser can publish a complete tree before the viewport plugin's
+      // deferred decoration update runs. Make that update before sampling DOM.
+      view.dispatch({ effects: decorationsRefreshEffect.of(null) })
+      needsRefresh = false
+    }
+    await nextFrame(deadline)
+    if (performance.now() < deadline && isCurrent() && view.state.doc === doc && !needsRefresh && fullyRendered()
+        && (!waitForDiagrams || !view.contentDOM.querySelector('.cm-md-mermaid-pending'))) return true
+  }
+  return false
 }
 
-/** 还原成「只渲染视口」。 */
+/** 富文本复制也临时需要全文。它结束时不能关掉正在导出的全文视口。 */
+export async function renderWholeDocument(): Promise<boolean> {
+  copyRenders += 1
+  return waitForFullRender(() => true)
+}
+
 export function restoreViewport(): void {
-  setFullRender(false)
+  copyRenders = Math.max(0, copyRenders - 1)
+  if (copyRenders === 0 && !styleEl) setFullRender(false)
 }
 
 /**
@@ -94,27 +117,28 @@ export function restoreViewport(): void {
  * 摊平是为了分页：CM6 的编辑器与滚动容器是 flex 加固定高度，强制分页在它们里面不生效。
  * 渲染整篇是为了内容：不这么做，纸上只有当前视口那一屏。
  */
-export async function enterPaperLayout(): Promise<boolean> {
-  if (styleEl) return true
+export async function enterPaperLayout(isCurrent: () => boolean): Promise<boolean> {
+  if (styleEl) return false
   if (!getEditorView()) return false
-  savedScrollTop = getEditorScroller()?.scrollTop ?? 0
+  const scroller = getEditorScroller()
+  savedScrollTop = scroller?.scrollTop ?? 0
+  savedScrollLeft = scroller?.scrollLeft ?? 0
   const style = document.createElement('style')
   style.id = STYLE_ID
   style.textContent = PAPER_RULES
   document.head.appendChild(style)
   document.body.classList.add(PAPER_CLASS)
   styleEl = style
-  await renderWholeDocument()
-  return true
+  return waitForFullRender(isCurrent, true)
 }
 
 /** 收起纸，回到屏幕布局与原来的滚动位置。 */
 export function exitPaperLayout(): void {
-  restoreViewport()
   if (!styleEl) return
   styleEl.remove()
   styleEl = null
+  if (copyRenders === 0) setFullRender(false)
   document.body.classList.remove(PAPER_CLASS)
   const scroller = getEditorScroller()
-  if (scroller) scroller.scrollTop = savedScrollTop
+  if (scroller) scroller.scrollTo({ top: savedScrollTop, left: savedScrollLeft, behavior: 'instant' })
 }

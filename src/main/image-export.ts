@@ -67,8 +67,8 @@ function exportHTML(snapshot: ImageExportSnapshot, preset: ImageExportPreset): s
     *::-webkit-scrollbar { display: none !important; }
     #titlebar, #file-panel, #source-editor, #update-banner { display: none !important; }
     #editor { display: block !important; width: ${width}px !important; height: auto !important; min-height: 0 !important; overflow: visible !important; margin: 0 !important; padding: ${padding}px !important; background: ${snapshot.background} !important; }
-    #editor .cm-md-table-number { white-space: normal !important; }
-    #editor .cm-content { width: auto !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }
+    /* The snapshot has no .cm-scroller to keep the negative-z-index decorations above the paper. */
+    #editor .cm-content { isolation: isolate; width: auto !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }
   </style>
 </head>
 <body class="${snapshot.bodyClass}"><div id="editor"><div class="cm-content" data-table-layout="${/^\d+$/.test(snapshot.tableLayout ?? '') ? snapshot.tableLayout : ''}">${snapshot.html}</div></div></body>
