@@ -1,4 +1,4 @@
-import { type SelectionRange, Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, Transaction, type ChangeSpec, type Line, type Range, type TransactionSpec } from '@codemirror/state'
+import { type SelectionRange, Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type ChangeSpec, type Line, type Range, type RangeSet, type TransactionSpec } from '@codemirror/state'
 import { BlockWrapper, Decoration, EditorView, ViewPlugin, WidgetType, keymap, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { invertedEffects, isolateHistory, redo, selectAll, undo } from '@codemirror/commands'
@@ -356,11 +356,22 @@ function tableWrappers(state: EditorState, tables: TableRange[], previous?: Rang
   for (const node of tables) {
     const first = state.doc.lineAt(node.from).from
     const classes: string[] = []
+    const styles: string[] = []
     state.field(livePreviewField).between(first, first, (_from, _to, deco) => {
-      classes.push(...(deco.spec.class ?? '').split(' ').filter((name: string) => name.startsWith('cm-md-page-') || name === 'cm-md-blockquote' || /^cm-md-li(?:-\d+)?$/.test(name)))
+      const names: string[] = (deco.spec.class ?? '').split(' ')
+      const quote = names.includes('cm-md-blockquote')
+      const list = names.some(name => /^cm-md-li(?:-\d+)?$/.test(name))
+      classes.push(...(quote || list ? names : names.filter(name => name.startsWith('cm-md-page-'))))
+      // 列表缩进和引用竖线的位置写在行装饰的变量里，外框要一起带上，不然深层的表格退回第一层的缩进。
+      const style = deco.spec.attributes?.style
+      if ((quote || list) && style) styles.push(style)
     })
     // wrapper 按块起点归属；终点取末行起点，文末临时段落不属于表格。
-    wrappers.push(BlockWrapper.create({ tagName: 'div', attributes: { class: `cm-md-table-widget ${classes.join(' ')}`, 'data-table-id': String(node.id), role: 'table' } }).range(first, state.doc.lineAt(node.to).from))
+    const attributes = {
+      class: `cm-md-table-widget ${classes.join(' ')}`, 'data-table-id': String(node.id), role: 'table',
+      ...(styles.length ? { style: styles.join('; ') } : {}),
+    }
+    wrappers.push(BlockWrapper.create({ tagName: 'div', attributes }).range(first, state.doc.lineAt(node.to).from))
   }
   const next = BlockWrapper.set(wrappers, true)
   return previous && sameBlockWrappers(previous, next) ? previous : next
@@ -388,9 +399,9 @@ function decorateRow(state: EditorState, row: TableRow, rowIndex: number, align:
     }
     const text = state.sliceDoc(cell.start, cell.end)
     const numeric = NUMERIC.test(text)
-    // 纸面重排时保留短编号/金额的最小词宽；长数字仍允许参与折行。
     const token = /^[A-Za-z0-9_.,%+-]{1,12}$/.test(text) && /\d/.test(text)
-    ranges.push({ from: cell.from, to: cell.to, deco: Decoration.mark({ class: `cm-md-table-cell${numeric ? ' cm-md-table-number' : ''}${token ? ' cm-md-table-token' : ''}`, attributes: { 'data-column': String(column), role: rowIndex === 0 ? 'columnheader' : 'cell', style: `text-align:${align[column]}` } }) })
+    const style = `text-align:${align[column]}` + (token ? `;--table-token-width:${text.length}em;--table-columns:${columns}` : '')
+    ranges.push({ from: cell.from, to: cell.to, deco: Decoration.mark({ class: `cm-md-table-cell${numeric ? ' cm-md-table-number' : ''}`, attributes: { 'data-column': String(column), role: rowIndex === 0 ? 'columnheader' : 'cell', style } }) })
     const { left, right } = cell
     if (left > cell.from) ranges.push({ from: cell.from, to: left, deco: Decoration.replace({ widget: new TableBoundary(column) }) })
     if (right < cell.to) ranges.push({ from: right, to: cell.to, deco: Decoration.replace({ widget: new TableBoundary(column, true) }) })
@@ -669,8 +680,7 @@ const tableLayout = ViewPlugin.fromClass(class {
       }
       const pending = new Map<string, { cell: TableCell; header: boolean; font: string }>()
       const tables = new Map<number, number>()
-      view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-table-row').forEach(row => {
-        const wrapper = row.closest<HTMLElement>('.cm-md-table-widget')!
+      view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-table-widget:has(.cm-md-table-row)').forEach(wrapper => {
         const from = tableDOMRange(view, wrapper)?.from
         if (from === undefined) return
         if (tables.has(from)) return

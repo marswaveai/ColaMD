@@ -106,8 +106,8 @@ function rangeMarkers(view: EditorView, range: SelectionRange): readonly Rectang
     const style = getComputedStyle(lineEl)
     const padLeft = Number.parseFloat(style.paddingLeft) || 0
     const padRight = Number.parseFloat(style.paddingRight) || 0
-    const wrapLeft = lineRect.left + padLeft
-    const lineRight = lineRect.right - padRight
+    const wrapLeft = lineRect.left + (Number.parseFloat(style.borderLeftWidth) || 0) + padLeft
+    const lineRight = lineRect.right - (Number.parseFloat(style.borderRightWidth) || 0) - padRight
     const continuesPastLine = to > line.to
 
     // 被选区整体跨过的独立空行

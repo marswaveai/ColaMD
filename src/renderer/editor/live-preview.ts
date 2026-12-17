@@ -22,14 +22,15 @@
 // 跨行替换与块级 widget 才被允许。
 
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type Rect, type ViewUpdate } from '@codemirror/view'
-import { EditorSelection, EditorState, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { EditorSelection, EditorState, MapMode, Prec, RangeSet, RangeSetBuilder, Transaction, StateEffect, StateField, type Extension, type Line } from '@codemirror/state'
 import { forceParsing, syntaxTree } from '@codemirror/language'
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import katex from 'katex'
 import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRange } from './math-scan'
 import { inlineMathClickOffset } from './inline-math-click'
-import { QUOTE_PREFIX_RE, parseListLine } from './list-model'
+import { QUOTE_PREFIX_RE, countQuotes, expandIndent, containerIndentLength, isEmptyListCode, parseListLine, structuralPrefixLength } from './list-model'
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
+import { mermaidFenceBody } from './mermaid-fence'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
@@ -96,35 +97,52 @@ function orderedDigitClass(digits: number): string {
   return ''
 }
 
+function listClasses(state: EditorState, node: SyntaxNode, selfMark: SyntaxNode) {
+  const afterMark = state.doc.sliceString(selfMark.to, Math.min(selfMark.to + 4, state.doc.length))
+  const isTask = /^ +\[[ xX]\]/.test(afterMark)
+  // 有序待办项的序号会被 ListMark 隐藏，只留复选框，不挂 cm-md-li-ordered 以免折行偏右
+  const isOrdered = node.parent?.name === 'OrderedList' && !isTask
+  const digitClass = isOrdered
+    ? orderedDigitClass(state.doc.sliceString(selfMark.from, selfMark.to).replace(/[.)]$/, '').length)
+    : ''
+  const baseClass = `cm-md-li cm-md-li-${Math.min(listDepth(node), 6)}`
+  const kind = isTask ? 'task' : isOrdered ? 'ordered' : 'unordered'
+  const line = (suffix: string) => [baseClass, `cm-md-li-${kind}${suffix}`, digitClass].filter(Boolean).join(' ')
+  return { baseClass, startClass: line(''), continuationClass: line(isTask ? '' : '-cont') }
+}
+
+// 把分隔空格放在标记槽右端。空项末尾没有正文，光标坐标取自这个空格的右缘。
+function pushOrderedMarker(ranges: DecorationRange[], from: number, end: number, to: number): void {
+  ranges.push({ from, to, deco: MARK({ class: 'cm-md-listmark cm-md-li-marker', linePrefix: true }) })
+  if (end < to) ranges.push({ from: end, to, deco: MARK({ class: 'cm-md-li-space' }) })
+}
+
 function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: DecorationRange[]): void {
   const selfMark = node.getChild('ListMark')
   // 孤立一个 `-` 或 `1.`（后面还没敲空格）不算成型的列表项，等空格落下再缩进。
   if (!selfMark || !hasListSpace(state, selfMark.to)) return
   pushListItemStart(state, selfMark, node, ranges)
-  const afterMark = state.doc.sliceString(selfMark.to, Math.min(selfMark.to + 4, state.doc.length))
-  const isTask = /^ +\[[ xX]\]/.test(afterMark)
-  // 有序待办项的序号会被 ListMark 隐藏，只留复选框，不挂 cm-md-li-ordered 以免折行偏右
-  const isOrdered = node.parent?.name === 'OrderedList' && !isTask
-  const isUnordered = !isOrdered && !isTask
-  const digitClass = isOrdered
-    ? orderedDigitClass(state.doc.sliceString(selfMark.from, selfMark.to).replace(/[.)]$/, '').length)
-    : ''
-  const baseClass = `cm-md-li cm-md-li-${Math.min(listDepth(node), 6)}`
+  const { baseClass, startClass, continuationClass } = listClasses(state, node, selfMark)
   const tree = syntaxTree(state)
   // 行没有 li 外壳，续行也没有 ListMark。把语法树里已有的归属带到导出层，
   // 表格、空行与父项续文才不会被误认成另一项；这里只记录位置，不另存内容。
-  const path: { list: number; item: number; start?: number }[] = []
-  let quoted = false
-  for (let ancestor: SyntaxNode | null = node; ancestor; ancestor = ancestor.parent) {
-    if (ancestor.name === 'Blockquote') quoted = true
+  const path: { list: number; item: number; quotes: number; start?: number }[] = []
+  const ancestors: SyntaxNode[] = []
+  for (let ancestor: SyntaxNode | null = node; ancestor; ancestor = ancestor.parent) ancestors.unshift(ancestor)
+  let quotes = 0
+  for (const ancestor of ancestors) {
+    if (ancestor.name === 'Blockquote') quotes++
     if (ancestor.name !== 'ListItem') continue
     const list = ancestor.parent!
     const mark = ancestor.getChild('ListMark')
     const start = list.name === 'OrderedList' && mark ? Number.parseInt(state.sliceDoc(mark.from, mark.to), 10) : undefined
-    path.unshift({ list: list.from, item: ancestor.from, ...(start === undefined ? {} : { start }) })
+    path.push({ list: list.from, item: ancestor.from, quotes, ...(start === undefined ? {} : { start }) })
   }
-  const attributes = { 'data-list-path': JSON.stringify(path), 'data-list-quoted': String(quoted) }
-  const paragraphs = node.getChildren('Paragraph')
+  const attributes = { 'data-list-path': JSON.stringify(path) }
+  // 待办项的正文在 Task 节点里，和普通段落一样认。
+  const paragraphs = [...node.getChildren('Paragraph'), ...node.getChildren('Task')]
+  const fences = node.getChildren('FencedCode')
+  const hasQuote = node.getChild('Blockquote') !== null
 
   // 子列表之前的行一定是这一项自己的（包括项里的空行），不用问语法树。
   let ownEnd = node.to
@@ -136,20 +154,42 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
   }
 
   const first = state.doc.lineAt(node.from).number
+  const parsed = parseListLine(state.doc.line(first).text)
   const ownLast = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
   // 同一列表的相邻项目间空行保留 data-list-path 供导出/复制拼接，但不挂 cm-md-li 缩进类，
   // 避免退出列表或删行后光标停在 1.5em 缩进位置、打字才跳回左边缘。
-  const last = node.nextSibling?.name === 'ListItem' ? state.doc.lineAt(node.nextSibling.from).number - 1 : ownLast
+  let last = node.nextSibling?.name === 'ListItem' ? state.doc.lineAt(node.nextSibling.from).number - 1 : ownLast
+  // 项末尾尚未输入的缩进空段通常在 ListItem 节点之外，仍沿用该项正文的排版。
+  if (last === ownLast && parsed) {
+    for (let n = last + 1; n <= state.doc.lines; n++) {
+      const text = state.doc.line(n).text
+      const prefix = QUOTE_PREFIX_RE.exec(text)?.[0] ?? ''
+      const body = text.slice(prefix.length)
+      if (countQuotes(prefix) !== quotes || body.trim()) break
+      if (expandIndent(body) >= parsed.lead + parsed.markerWidth) last = n
+      else if (n > last + 1) break
+    }
+  }
   for (let n = first; n <= last; n++) {
     const line = state.doc.line(n)
     const isBlank = line.text.replace(QUOTE_PREFIX_RE, '').trim() === ''
+    const quotePrefix = QUOTE_PREFIX_RE.exec(line.text)?.[0] ?? ''
+    let innerQuote = false
+    if (hasQuote && n <= ownLast) {
+      let part: SyntaxNode | null = tree.resolveInner(Math.min(tree.length, line.to), -1)
+      for (; part && part.name !== 'ListItem'; part = part.parent) {
+        if (part.name === 'Blockquote') innerQuote = true
+      }
+      if (n > first && part && part.from !== node.from) continue
+      if (!part) innerQuote = false
+    }
     if (n > first && n <= ownLast && line.to <= ownEnd) {
       // 用户在空列表项按回车退出列表后直接顶格打字，CommonMark 仍把无缩进的下一行算作懒续行；
       // 没有缩进的非空行已经退出列表，不该继续挂列表缩进和归属。
       const body = line.text.replace(QUOTE_PREFIX_RE, '')
-      if (body.trim() !== '' && !/^[ \t]/.test(body)) break
+      if (!innerQuote && body.trim() !== '' && !/^[ \t]/.test(body)) break
     }
-    if (n <= ownLast && line.to > ownEnd) {
+    if (ownEnd < node.to && n <= ownLast && line.to > ownEnd) {
       // 子列表里的行：问语法树，包住这一行的**最内层** ListItem 得是我自己。
       // 位置取行内第一个非空白字符（跳过引用前缀与缩进）——从行首问会问到外层那一项。
       const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
@@ -159,30 +199,38 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
       while (owner && owner.name !== 'ListItem') owner = owner.parent
       if (!owner || owner.from !== node.from) continue
       const body = line.text.slice(quoteLen)
-      if (body.trim() !== '' && !/^[ \t]/.test(body)) break
+      if (!innerQuote && body.trim() !== '' && !/^[ \t]/.test(body)) break
     }
     const paragraph = paragraphs.find(block => block.from <= line.to && block.to > line.from)
+    const lead = /^[ \t]*/.exec(line.text.replace(QUOTE_PREFIX_RE, ''))![0]
+    const emptyBody = n > first && isBlank && parsed && expandIndent(lead) >= parsed.lead + parsed.markerWidth
     const lineAttrs = {
       ...attributes,
       ...(paragraph ? { 'data-list-paragraph': String(paragraph.from) } : {}),
     }
-    const lineClass = n > first && isBlank
-      ? `${baseClass} cm-md-li-blank`
-      : (isOrdered
-          ? [baseClass, n === first ? 'cm-md-li-ordered' : 'cm-md-li-ordered-cont', digitClass].filter(Boolean).join(' ')
-          : (isUnordered
-              ? `${baseClass} ${n === first ? 'cm-md-li-unordered' : 'cm-md-li-unordered-cont'}`
-              : baseClass))
+    const lineClass = n > first && isBlank && !emptyBody && !innerQuote
+      ? `${baseClass} cm-md-li-blank` : n === first ? startClass : continuationClass
     ranges.push({ from: line.from, to: line.from, deco: Decoration.line({ class: lineClass, attributes: lineAttrs }) })
+    if (emptyBody && lead) {
+      const from = line.from + quotePrefix.length
+      ranges.push({ from, to: from + lead.length, deco: hideLinePrefix })
+    }
+    // 列表项里的围栏代码：代码块已经从列表正文列画起，藏掉属于列表的那几列缩进，
+    // 代码自己多出来的缩进照常显示（复制、导出读的也是显示出来的代码）。
+    if (n > first && !isBlank && parsed && !innerQuote && fences.some(code => code.from <= line.to && code.to >= line.from)) {
+      const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
+      const length = containerIndentLength(line.text.slice(quoteLen), parsed.lead + parsed.markerWidth, 'body')
+      if (length > 0) ranges.push({ from: line.from + quoteLen, to: line.from + quoteLen + length, deco: hideLinePrefix })
+    }
     // 列表项内的普通缩进续行：CSS 的 cm-md-li-* 已经给了对应层级的左缩进，
-    // 藏掉行首源码里的对齐空格/制表符，避免屏幕上叠出双倍缩进。
+    // 藏掉行首源码里属于列表的对齐空格/制表符，避免屏幕上叠出双倍缩进。多打的空格是正文，照常显示。
     if (n > first && !isBlank && paragraph) {
       const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
-      const leadLen = /^[ \t]+/.exec(line.text.slice(quoteLen))?.[0].length ?? 0
       const hideFrom = line.from + quoteLen
+      const hideTo = line.from + structuralPrefixLength(state.doc, tree, line)
       const atLead = tree.resolveInner(hideFrom, 1).name
-      if (leadLen > 0 && (atLead === 'Paragraph' || atLead === 'ListItem')) {
-        ranges.push({ from: hideFrom, to: hideFrom + leadLen, deco: hide(hideFrom, hideFrom + leadLen) })
+      if (hideTo > hideFrom && (atLead === 'Paragraph' || atLead === 'ListItem' || atLead === 'Task')) {
+        ranges.push({ from: hideFrom, to: hideTo, deco: hideLinePrefix })
       }
     }
   }
@@ -190,6 +238,7 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
 
 /** 把区间藏起来（只是看不见，文本还在）。 */
 const hide = (from: number, to: number) => Decoration.replace({})
+const hideLinePrefix = Decoration.replace({ linePrefix: true })
 
 /**
  * 藏掉一个标记字符，**连同它后面那个空格**。
@@ -198,14 +247,14 @@ const hide = (from: number, to: number) => Decoration.replace({})
  * 标题与引用的文字会比正文右移一个字：`# 标题` 藏掉 `#` 剩下 ` 标题`。
  * 这个偏移很小，但正是「前置对齐不对」的全部来源。
  */
-function hideMarker(state: EditorState, from: number, to: number, ranges: DecorationRange[], visible = false): void {
+function hideMarker(state: EditorState, from: number, to: number, ranges: DecorationRange[], visible = false, linePrefix = false): void {
   const next = to < state.doc.length ? state.doc.sliceString(to, to + 1) : ''
   // 空格不可能是换行，所以 to + 1 不会越到下一行
   const end = next === ' ' || next === '\t' ? to + 1 : to
   // 光标在这一行时标记要露出来（这是「当前行看源码」的手感），但它不属于正文。
   // 给它一个类名，复制和导出才认得出它并丢掉：2026-09-26 发现，在一行里选一段带加粗的
   // 文字，纯文本里带着 `**`，因为标记只在光标离开这一行时才从 DOM 里消失。
-  ranges.push({ from, to: end, deco: visible ? MARK({ class: 'cm-md-marker' }) : hide(from, end) })
+  ranges.push({ from, to: end, deco: visible ? MARK({ class: 'cm-md-marker' }) : linePrefix ? hideLinePrefix : hide(from, end) })
 }
 
 interface DecorationRange {
@@ -479,7 +528,7 @@ function isActiveRange(_state: EditorState, _from: number, _to: number): boolean
  */
 function isBlockActive(state: EditorState, from: number, to: number): boolean {
   const sel = state.selection.main
-  return sel.from >= from && sel.to <= to
+  return !exportingCleanly(state) && sel.from >= from && sel.to <= to
 }
 
 // ─── 公式 ────────────────────────────────────────────────────────────────────
@@ -553,7 +602,7 @@ class ListBulletWidget extends WidgetType {
   eq(other: WidgetType): boolean { return other instanceof ListBulletWidget }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
-    span.className = 'cm-md-li-bullet'
+    span.className = 'cm-md-li-bullet cm-md-li-marker'
     span.textContent = '•'
     return span
   }
@@ -603,8 +652,7 @@ function collectMath(
     const opening = state.doc.sliceString(range.from, range.from + 2)
     const delim = opening === '$$' || opening[0] === '\\' ? 2 : 1
     const inlineMath = range.block ? undefined : { delim }
-    if (!exportingCleanly(state) && (range.block ? isBlockActive(state, range.from, range.to)
-        : isInlineMathActive(state, range.from, range.to))) {
+    if (range.block ? isBlockActive(state, range.from, range.to) : isInlineMathActive(state, range.from, range.to)) {
       // 公式源码不能再被 Markdown 的强调、链接等行内装饰遮住。
       if (!range.block) for (let i = ranges.length - 1; i >= 0; i--) {
         const item = ranges[i]
@@ -831,7 +879,7 @@ class TaskCheckboxWidget extends WidgetType {
 
   toDOM(): HTMLElement {
     const box = document.createElement('span')
-    box.className = this.checked ? 'cm-md-task cm-md-task-checked' : 'cm-md-task'
+    box.className = this.checked ? 'cm-md-task cm-md-task-checked cm-md-li-marker' : 'cm-md-task cm-md-li-marker'
     box.textContent = this.checked ? '☑' : '☐'
     return box
   }
@@ -850,10 +898,12 @@ function collectTaskItems(state: EditorState, ranges: DecorationRange[], front: 
       // 勾没勾是点出来的，而 `- [ ]` 这几个字符没人会手敲，退回源码只是多一步。
       const raw = state.doc.sliceString(node.from, node.to)
       const checked = /x/i.test(raw)
+      // 复选框连同后面的空格占列表标记槽，正文和续行对齐。
+      const space = state.doc.sliceString(node.to, node.to + 1) === ' ' ? 1 : 0
       ranges.push({
         from: node.from,
-        to: node.to,
-        deco: Decoration.replace({ widget: new TaskCheckboxWidget(checked) }),
+        to: node.to + space,
+        deco: Decoration.replace({ widget: new TaskCheckboxWidget(checked), linePrefix: true }),
       })
   })
 }
@@ -867,17 +917,17 @@ function collectTaskItems(state: EditorState, ranges: DecorationRange[], front: 
  * 失败就把代码块原样留着——图是锦上添花，代码是用户写的东西。
  */
 class MermaidWidget extends WidgetType {
-  constructor(readonly code: string, readonly key: string, readonly from: number, readonly to: number) {
+  constructor(readonly code: string, readonly from: number, readonly to: number) {
     super()
   }
 
   eq(other: MermaidWidget): boolean {
-    return other.key === this.key && other.from === this.from && other.to === this.to
+    return other.code === this.code && other.from === this.from && other.to === this.to
   }
 
   toDOM(): HTMLElement {
     const wrap = document.createElement('div')
-    wrap.className = 'cm-md-mermaid'
+    wrap.className = 'cm-md-mermaid cm-md-mermaid-pending'
     withSourceRange(wrap, this.from, this.to)
     wrap.textContent = isChinese() ? '图表渲染中…' : 'Rendering diagram…'
 
@@ -888,17 +938,22 @@ class MermaidWidget extends WidgetType {
     // （2026-09-26 用户报的「线条和背景色太接近」）。现在没有「挑一套」这回事了。
     void renderMermaid(this.code)
       .then((svg) => {
-        wrap.innerHTML = svg
-        wrap.classList.add('cm-md-mermaid-ready')
+        const surface = document.createElement('div')
+        surface.className = 'cm-md-mermaid-surface'
+        surface.innerHTML = svg
+        wrap.replaceChildren(surface)
+        wrap.classList.replace('cm-md-mermaid-pending', 'cm-md-mermaid-ready')
         // 画不下的图（被 max-width 压窄了）才真出得来控件（#129）
-        attachDiagramZoom(wrap)
+        attachDiagramZoom(wrap, surface)
         // 图比占位高，块高变了：不重新量，下面几行的坐标就全偏（#199）
         remeasureAfterDraw()
       })
       .catch(() => {
         // 画不出来就退回代码块，绝不吞掉用户的图
-        wrap.textContent = '```mermaid\n' + this.code + '\n```'
-        wrap.classList.add('cm-md-mermaid-failed')
+        const code = document.createElement('code')
+        code.textContent = this.code
+        wrap.replaceChildren('```mermaid\n', code, '\n```')
+        wrap.classList.replace('cm-md-mermaid-pending', 'cm-md-mermaid-failed')
         remeasureAfterDraw()
       })
     return wrap
@@ -935,31 +990,25 @@ const POINTER_EVENTS = new Set([
 
 function collectMermaid(
   state: EditorState,
-  text: string,
   ranges: DecorationRange[],
   front: Range | null,
   zones: ActiveZone[],
-): void {
+): ReadonlySet<number> {
+  const replacements = new Set<number>()
   iterateContent(state, front, (node) => {
-      if (node.name !== 'FencedCode') return
-      // 第一行是 ```mermaid 才画
-      const firstLineEnd = text.indexOf('\n', node.from)
-      if (firstLineEnd === -1) return
-      const opening = text.slice(node.from, firstLineEnd).trim()
-      if (!/^(`{3,}|~{3,})\s*mermaid\s*$/.test(opening)) return
-      // 去掉开头的 ```mermaid 行与结尾的 ```
-      const bodyStart = firstLineEnd + 1
-      const lastLineStart = text.lastIndexOf('\n', node.to - 1)
-      const code = text.slice(bodyStart, lastLineStart === -1 ? node.to : lastLineStart)
-      if (!code.trim()) return
-      zones.push({ from: node.from, to: node.to, kind: 'block' })
-      if (isBlockActive(state, node.from, node.to)) return
-      ranges.push({
-        from: node.from,
-        to: node.to,
-        deco: Decoration.replace({ widget: new MermaidWidget(code, `${node.from}:${code.length}`, node.from, node.to) }),
-      })
+    if (node.name !== 'FencedCode') return
+    const code = mermaidFenceBody(node.node, (from, to) => state.sliceDoc(from, to))
+    if (!code) return
+    zones.push({ from: node.from, to: node.to, kind: 'block' })
+    if (isBlockActive(state, node.from, node.to)) return
+    replacements.add(node.from)
+    ranges.push({
+      from: node.from,
+      to: node.to,
+      deco: Decoration.replace({ widget: new MermaidWidget(code, node.from, node.to) }),
+    })
   })
+  return replacements
 }
 
 // ─── 属性区（YAML frontmatter）─────────────────────────────────────────────────
@@ -1272,6 +1321,36 @@ function collectImages(state: EditorState, ranges: DecorationRange[], front: Ran
 
 // ─── 引用块与分隔线 ──────────────────────────────────────────────────────────
 
+/**
+ * 引用行的类和几何变量：嵌套层数决定竖线条数，所在列表决定竖线从哪一列画起。
+ * 引用里块与块之间的留白也用这一份，竖线才不会在留白处断开或画错位置。
+ */
+export function quoteLineAttributes(state: EditorState, quote: SyntaxNode): { depth: number; className: string; style: string; path: number[]; spaceClass: string } {
+  const path: number[] = []
+  let owner: SyntaxNode | null = null
+  let inside = 0
+  for (let parent: SyntaxNode | null = quote; parent; parent = parent.parent) {
+    if (parent.name === 'Blockquote') path.unshift(parent.from)
+    if (parent.name === 'ListItem' && !owner) {
+      owner = parent
+      inside = path.length
+    }
+  }
+  const mark = owner?.getChild('ListMark')
+  const outside = path.length - inside
+  const style = `--quote-extra: ${(path.length - 1) * 20}px`
+  const inList = owner
+    ? `; --outside-quote-extra: ${Math.max(0, outside - 1) * 20}px; --inside-quote-offset: ${outside * 20}px; --inside-quote-extra: ${(inside - 1) * 20}px`
+    : ''
+  return {
+    spaceClass: owner && mark ? listClasses(state, owner, mark).continuationClass : '',
+    depth: path.length,
+    className: 'cm-md-blockquote' + (owner ? ' cm-md-quote-in-list' + (outside ? '' : ' cm-md-quote-only-in-list') : ''),
+    style: style + inList,
+    path,
+  }
+}
+
 function collectBlocks(
   state: EditorState,
   ranges: DecorationRange[],
@@ -1281,11 +1360,21 @@ function collectBlocks(
 ): void {
   // 引用块里有没有字，按块起点记一次：同一块里的每个空 `>` 行都要问，不能每次重切整块。
   const quoteHasText = new Map<number, boolean>()
+  const quoteLines = new Map<number, { depth: number; deco: Decoration }>()
+  const quoteEnds = new Map<number, number>()
   iterateContent(state, front, (node) => {
     switch (node.name) {
       case 'Blockquote': {
-        // 空引用行已有自己的语法归属，相邻容器按各自的范围绘制。
-        pushBlockLines(state, node.from, node.to, 'cm-md-blockquote', ranges)
+        // 语法节点的范围已包含本块的空引用行。相邻引用即使标记数量相同，也有独立归属。
+        const { depth, className, style, path } = quoteLineAttributes(state, node.node)
+        const entry = { depth, deco: Decoration.line({
+          class: className,
+          attributes: { 'data-quote-path': JSON.stringify(path), style },
+        }) }
+        const end = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
+        for (let n = state.doc.lineAt(node.from).number; n <= end; n++) {
+          if ((quoteLines.get(n)?.depth ?? 0) < entry.depth) quoteLines.set(n, entry)
+        }
         break
       }
       case 'HorizontalRule': {
@@ -1313,26 +1402,24 @@ function collectBlocks(
         // （2026-11-07 橘子：「我不喜欢列表缩进那么多的排版…tab 之后，也太多了」）。
         // 引用里的列表跳过行首 `> `，那一段归 QuoteMark 自己藏，避免两份 replace 撞区间。
         const hideFrom = line.from + quoteLen
-        if (node.from > hideFrom) ranges.push({ from: hideFrom, to: node.from, deco: hide(hideFrom, node.from) })
+        if (node.from > hideFrom) ranges.push({ from: hideFrom, to: node.from, deco: hideLinePrefix })
         const raw = state.doc.sliceString(node.from, node.to).trim()
         // 待办项的圆点要去掉：它已经有复选框了，两个标记并排就是「• ☐ 文案」。
         const after = state.doc.sliceString(node.to, node.to + 4)
         if (/^ +\[[ xX]\]/.test(after)) {
-          hideMarker(state, node.from, node.to, ranges, isActiveLine(state, node.from))
+          hideMarker(state, node.from, node.to, ranges, isActiveLine(state, node.from), true)
           break
         }
-        // `-` / `*` / `+` 连同后面那个空格一起画成固定宽度的圆点；
-        // `1.` 连同后面那个空格一起包进 cm-md-listmark（定宽 inline-block），
-        // 让首行正文与折行第二行共用同一个宽度变量，任何字体下严格对齐。
-        const markEnd = node.to + 1
+        // `-` / `*` / `+` 画成真的圆点；`1.` 这种照原样显示，序号就是文件里的字。
+        // 标记连同后面的空格放进固定宽度的槽，正文起点不随标记字形变。
         if (/^[-*+]$/.test(raw) && !isActiveLine(state, node.from)) {
           ranges.push({
             from: node.from,
-            to: markEnd,
-            deco: Decoration.replace({ widget: new ListBulletWidget() }),
+            to: node.to + 1,
+            deco: Decoration.replace({ widget: new ListBulletWidget(), linePrefix: true }),
           })
         } else {
-          ranges.push({ from: node.from, to: markEnd, deco: MARK({ class: 'cm-md-listmark' }) })
+          pushOrderedMarker(ranges, node.from, node.to, node.to + 1)
         }
         break
       }
@@ -1356,30 +1443,32 @@ function collectBlocks(
           const parsed = parseListLine(line.text)
           if (!parsed || !parsed.isEmpty || parsed.box) continue
           const markFrom = line.from + parsed.markerStart
-          const markTo = line.from + parsed.markerEnd
           // 只处理纯段落文本里的空列表行，排除已识别的 ListMark、跨行行内代码/HTML 及数学公式
           const inner = tree.resolveInner(markFrom, 1)
           if (inner.name !== 'Paragraph') continue
           if (mathRanges.some((m) => markFrom >= m.from && markFrom < m.to)) continue
           const lineClass = parsed.kind === 'ordered'
-            ? ['cm-md-li cm-md-li-0 cm-md-li-ordered', orderedDigitClass(parsed.digits.length)].filter(Boolean).join(' ')
-            : 'cm-md-li cm-md-li-0 cm-md-li-unordered'
+            ? ['cm-md-li cm-md-li-0 cm-md-li-start cm-md-li-ordered', orderedDigitClass(parsed.digits.length)].filter(Boolean).join(' ')
+            : 'cm-md-li cm-md-li-0 cm-md-li-start cm-md-li-unordered'
           ranges.push({ from: line.from, to: line.from, deco: Decoration.line({ class: lineClass }) })
           const hideFrom = line.from + parsed.quoteLen
-          if (markFrom > hideFrom) ranges.push({ from: hideFrom, to: markFrom, deco: hide(hideFrom, markFrom) })
-          const markEnd = state.doc.sliceString(markTo, markTo + 1) === ' ' ? markTo + 1 : markTo
+          if (markFrom > hideFrom) ranges.push({ from: hideFrom, to: markFrom, deco: hideLinePrefix })
+          const slotTo = line.from + parsed.spaceEnd
           if (parsed.kind === 'bullet' && !isActiveLine(state, markFrom)) {
-            ranges.push({ from: markFrom, to: markEnd, deco: Decoration.replace({ widget: new ListBulletWidget() }) })
+            ranges.push({ from: markFrom, to: slotTo, deco: Decoration.replace({ widget: new ListBulletWidget(), linePrefix: true }) })
           } else {
-            ranges.push({ from: markFrom, to: markEnd, deco: MARK({ class: 'cm-md-listmark' }) })
+            pushOrderedMarker(ranges, markFrom, line.from + parsed.markerEnd, slotTo)
           }
         }
         break
       }
+      case 'CodeBlock':
       case 'FencedCode': {
+        const fenced = node.name === 'FencedCode'
+        if (!fenced && isEmptyListCode(state.doc, node.node)) return false
         // 右上角的复制按钮挂在第一行（围栏那一行）末尾，鼠标悬停代码块时才显形。
         // 导出态不加：导出的是一篇文档，不是编辑器此刻的样子。
-        const code = exportingCleanly(state) ? '' : codeInsideFence(state, node)
+        const code = !fenced || exportingCleanly(state) ? '' : codeInsideFence(state, node)
         if (code !== '') {
           ranges.push({
             from: state.doc.lineAt(node.from).to,
@@ -1397,17 +1486,30 @@ function collectBlocks(
             n === startLine.number ? 'cm-md-codeblock-first' : '',
             n === endLine.number ? 'cm-md-codeblock-last' : '',
           ].filter(Boolean).join(' ')
-          ranges.push({ from: lineFrom, to: lineFrom, deco: BLOCK(cls) })
+          const last = node.node.lastChild
+          const fence = fenced && n === startLine.number ? 'open'
+            : fenced && last?.name === 'CodeMark' && last.from > startLine.to && n === endLine.number ? 'close' : ''
+          ranges.push({ from: lineFrom, to: lineFrom, deco: Decoration.line({
+            class: cls,
+            attributes: { 'data-code-block': String(node.from), 'data-code-fence': fence },
+          }) })
+        }
+        break
+      }
+      case 'CodeText': {
+        if (node.node.parent?.name !== 'CodeBlock') break
+        const line = state.doc.lineAt(node.from)
+        const from = quoteEnds.get(line.number) ?? line.from
+        if (from < node.from && /^[ \t]+$/.test(state.sliceDoc(from, node.from))) {
+          ranges.push({ from, to: node.from, deco: hideLinePrefix })
         }
         break
       }
       case 'QuoteMark': {
-        // `>` 在光标不在这一行时藏起来（连它后面的空格），引用就该只看到竖线与文字
-        // 例外：这一行除了 `>` 别的什么都没有，而且整个引用块还一个字都没有。刚打出一个
-        // `>` 就把它藏掉，屏幕上什么都不剩，得再打个空格才出现引用竖线（2026-11-07 与
-        // 标题同一个毛病）。引用里已经有字时，空 `>` 行只是段落之间的分隔，照常藏起来，
-        // 否则两段引用中间会露出一个孤零零的 `>`。
-        const rest = state.doc.sliceString(node.to, state.doc.lineAt(node.to).to)
+        // 有内容的引用隐藏标记。空的外层引用保留起笔提示，
+        // 已用空格确认或接在空引用分隔后的空子引用则只画引用线。
+        const line = state.doc.lineAt(node.to)
+        const rest = state.doc.sliceString(node.to, line.to)
         const quote = node.node.parent
         let emptyQuote = false
         if (rest.trim() === '' && quote?.name === 'Blockquote') {
@@ -1417,11 +1519,26 @@ function collectBlocks(
             quoteHasText.set(quote.from, known)
           }
           emptyQuote = !known
+          if (emptyQuote && (rest.length > 0 || (line.number > 1 && /^[ \t]*(?:>[ \t]*)+$/.test(state.doc.line(line.number - 1).text)))) {
+            for (let parent = quote.parent; parent; parent = parent.parent) {
+              if (parent.name !== 'Blockquote') continue
+              emptyQuote = false
+              break
+            }
+          }
         }
         if (emptyQuote || isActiveLine(state, node.from)) {
           ranges.push({ from: node.from, to: node.to, deco: MARK({ class: 'cm-md-quotemark' }) })
         } else {
-          hideMarker(state, node.from, node.to, ranges)
+          const previous = quoteEnds.get(line.number) ?? line.from
+          if (previous > node.from) break
+          const from = /^[ \t]*$/.test(state.sliceDoc(previous, node.from)) ? previous : node.from
+          const guard = /^[ \t]*\u200b/.exec(rest)?.[0]
+          const guardEnd = node.to + (guard?.length ?? 0)
+          const to = guard && syntaxTree(state).resolveInner(guardEnd - 1, 1).name === 'Paragraph'
+            ? guardEnd : /^[ \t]/.test(rest) ? node.to + 1 : node.to
+          quoteEnds.set(line.number, to)
+          ranges.push({ from, to, deco: hideLinePrefix })
         }
         break
       }
@@ -1429,6 +1546,10 @@ function collectBlocks(
         break
     }
   })
+  for (const [number, { deco }] of quoteLines) {
+    const from = state.doc.line(number).from
+    ranges.push({ from, to: from, deco })
+  }
 }
 
 // ─── 标题与行内格式 ──────────────────────────────────────────────────────────
@@ -1448,13 +1569,16 @@ function collectBlocks(
  */
 const URL_STOP = /[\u2E80-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/
 
-function collectInline(state: EditorState, ranges: DecorationRange[], front: Range | null): void {
+function collectInline(state: EditorState, ranges: DecorationRange[], front: Range | null, mermaid: ReadonlySet<number>): void {
   iterateContent(state, front, (node) => {
       const from = node.from
       const to = node.to
       const active = isActiveLine(state, from)
 
       switch (node.name) {
+        case 'Escape':
+          if (state.sliceDoc(from, to) === '\\>') ranges.push({ from, to: from + 1, deco: hide(from, from + 1) })
+          break
         case 'ATXHeading1':
         case 'ATXHeading2':
         case 'ATXHeading3':
@@ -1476,10 +1600,7 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
         case 'CodeMark': {
           const fence = node.node.parent
           // 整块 Mermaid 替换与围栏空替换同起点时，增量更新会只留下空块。
-          if (node.name === 'CodeMark' && fence?.name === 'FencedCode' &&
-              !isBlockActive(state, fence.from, fence.to) &&
-              /^(`{3,}|~{3,})\s*mermaid\s*$/.test(state.doc.sliceString(fence.from, state.doc.lineAt(fence.from).to).trim()) &&
-              codeInsideFence(state, fence).trim()) break
+          if (node.name === 'CodeMark' && fence?.name === 'FencedCode' && mermaid.has(fence.from)) break
           ranges.push({ from, to, deco: active ? MARK({ class: 'cm-md-marker' }) : hide(from, to) })
           break
         }
@@ -1535,7 +1656,7 @@ function collectInline(state: EditorState, ranges: DecorationRange[], front: Ran
 // 页码写成行装饰的类名（`cm-md-page-N`），而不是让放映层去数 DOM 的第几个孩子：
 // CM6 会往正文里插 gap 元素，序号对不上；而 `---` 在代码块里不是 HorizontalRule，
 // 用语法树判断也就不会把代码块里的分隔线当成分页。
-// 每页的第一行额外带 `cm-md-page-start`，导出时靠它插分页符。
+// 每页的第一行额外带 `cm-md-page-start` 供放映定位。打印以保留下来的首个块为准。
 export const PAGE_CLASS_PREFIX = 'cm-md-page-'
 export const PAGE_START_CLASS = 'cm-md-page-start'
 
@@ -1621,10 +1742,10 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   if (text.includes('<')) collectHTML(state, ranges, front, zones)
   if (brackets && text.includes('![')) collectImages(state, ranges, front)
   collectPages(text, ranges, breaks)
-  collectInline(state, ranges, front)
+  const mermaid = text.includes('mermaid') ? collectMermaid(state, ranges, front, zones) : new Set<number>()
+  collectInline(state, ranges, front, mermaid)
   collectFrontmatter(state, ranges, front, zones)
   if (brackets) collectTaskItems(state, ranges, front)
-  if (text.includes('mermaid')) collectMermaid(state, text, ranges, front, zones)
   collectHighlight(state, text, ranges, excluded, tableBounds.tables, tableBounds.cells)
   // 公式放最后：它覆盖区间，其它装饰不该插进它里面
   collectMath(state, mathRanges, ranges, zones)
@@ -1682,6 +1803,48 @@ export const livePreviewField = StateField.define<DecorationSet>({
     }
     return atoms
   })],
+})
+
+/** 只查这一行已有的装饰。没有画成结构的标记（例如代码块里的 >）仍可编辑。 */
+export function renderedLinePrefix(state: EditorState, line: Line): number {
+  let end = line.from
+  state.field(livePreviewField, false)?.between(line.from, line.to, (from, to, value) => {
+    if (!value.spec.linePrefix || from < line.from || to > line.to) return
+    // 标记之间多出的空格由 Markdown 解析为分隔，仍属于同一行首结构。
+    if (from <= end || /^[ \t]*$/.test(state.sliceDoc(end, from))) end = Math.max(end, to)
+  })
+  const parsed = end > line.from ? parseListLine(line.text) : null
+  return parsed && end > line.from + parsed.markerStart ? Math.max(end, line.from + parsed.bodyStart) : end
+}
+
+const renderedPrefixAtoms = EditorView.atomicRanges.of(view => {
+  const ranges = []
+  let lastLine = 0
+  for (const { from, to } of view.visibleRanges) {
+    const endLine = view.state.doc.lineAt(to).number
+    for (let n = Math.max(lastLine + 1, view.state.doc.lineAt(from).number); n <= endLine; n++) {
+      const line = view.state.doc.line(n)
+      const end = renderedLinePrefix(view.state, line)
+      if (end > line.from) ranges.push(hideLinePrefix.range(line.from, end))
+    }
+    lastLine = endLine
+  }
+  return RangeSet.of(ranges)
+})
+
+// 原子区间不含换行：鼠标即使吸到较近的左端，也仍然在所点的那一行。
+const renderedPrefixSelection = EditorState.transactionFilter.of(tr => {
+  if (tr.docChanged || !tr.selection || !tr.isUserEvent('select')) return tr
+  const selection = tr.selection
+  let changed = false
+  const ranges = selection.ranges.map(range => {
+    if (!range.empty) return range
+    const end = renderedLinePrefix(tr.startState, tr.startState.doc.lineAt(range.head))
+    if (range.head >= end) return range
+    changed = true
+    return EditorSelection.cursor(end, 1, range.bidiLevel ?? undefined, range.goalColumn)
+  })
+  return changed ? [tr, { sequential: true, selection: EditorSelection.create(ranges, selection.mainIndex) }] : tr
 })
 
 /** 解析往前推进之后，请重算一次装饰。 */
@@ -1757,6 +1920,8 @@ export const livePreview: Extension = [
   documentFileUrlField,
   livePreviewField,
   inlineMathAtomicRanges,
+  renderedPrefixAtoms,
+  renderedPrefixSelection,
   inlineMathNavigation,
   parseRefresh,
 ]

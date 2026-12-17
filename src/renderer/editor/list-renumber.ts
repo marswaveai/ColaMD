@@ -12,14 +12,17 @@
 import { ChangeSet, EditorState, Transaction, type Extension, type Text } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import type { MarkdownParser } from '@lezer/markdown'
-import type { SyntaxNode, Tree } from '@lezer/common'
+import type { Tree } from '@lezer/common'
 import {
   QUOTE_PREFIX_RE,
   adjustLeadEdit,
+  continueNumbering,
   expandIndent,
   frontmatterEnd,
   isExcludedLine,
+  isExcludedListContext,
   parseListLine,
+  preserveListNumbering,
   scanListBlock,
   type BlockItem,
   type ListBlock,
@@ -32,7 +35,6 @@ interface OldItemRef {
   indexInGroup: number
 }
 
-const EXCLUDED_NODES = new Set(['FencedCode', 'HTMLBlock', 'Table', 'CommentBlock'])
 /** 全量解析阈值（字节）：小于此值直接局部全篇解析，大文档则切窗口解析。 */
 const FULL_PARSE_LIMIT = 65536
 /** 大文档窗口解析向上回溯的安全行数上限。 */
@@ -43,7 +45,7 @@ let patching = false
 
 export function createRenumberLists(parser: MarkdownParser): Extension {
   return EditorState.transactionFilter.of((tr) => {
-    if (!tr.docChanged || patching) return tr
+    if (!tr.docChanged || patching || tr.annotation(preserveListNumbering)) return tr
     const event = tr.annotation(Transaction.userEvent)
     // 只认用户编辑；程序化加载、外部同步、撤销/重做与 IME 组字期间一概放行。
     if (!event || event.startsWith('undo') || event.startsWith('redo') || event.includes('compose')) return tr
@@ -91,7 +93,10 @@ export function createRenumberLists(parser: MarkdownParser): Extension {
     for (const block of newBlocks) {
       // 按出现顺序（自顶向下）处理各组，确保父项先确定新宽度与追加缩进，再保护子项
       for (const group of block.orderedGroups) {
-        const plan = decideGroupRenumber(group, oldRefByNewLine)
+        const continuation = tr.annotation(continueNumbering)
+        const plan = continuation?.line === group.items[0].lineNumber
+          ? { run: true, start: continuation.start }
+          : decideGroupRenumber(group, oldRefByNewLine)
         if (!plan.run) continue
 
         const start = plan.start
@@ -223,16 +228,7 @@ function buildNewDocExcluder(
     if (newFmEnd >= 0 && line.from <= newFmEnd) {
       excluded = true
     } else if (line.from >= sliceFrom && line.from <= sliceTo) {
-      const qLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
-      const probe = Math.min(line.to, line.from + qLen) - sliceFrom
-      let node: SyntaxNode | null = tree.resolveInner(Math.min(Math.max(0, probe), tree.length), 1)
-      while (node) {
-        if (EXCLUDED_NODES.has(node.name)) {
-          excluded = true
-          break
-        }
-        node = node.parent
-      }
+      excluded = isExcludedListContext(tree, line.text, line.from - sliceFrom)
     }
     cache.set(lineNumber, excluded)
     return excluded

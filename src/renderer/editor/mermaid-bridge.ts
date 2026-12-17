@@ -79,10 +79,11 @@ export async function renderMermaid(code: string, options: { print?: boolean } =
 // 挂着一块已经不在的 DOM。
 interface DiagramZoom {
   zoom: Zoom | null
+  surface: HTMLElement
+  cleanSVG: SVGSVGElement
 }
 
-const zooms = new WeakMap<HTMLElement, DiagramZoom>()
-const zoomHosts = new Set<HTMLElement>()
+const zooms = new Map<HTMLElement, DiagramZoom>()
 
 /** 现在是「放大」状态吗？放得下与放大态下的手势规则不一样。 */
 function isZoomed(record: DiagramZoom): boolean {
@@ -96,15 +97,15 @@ export function isDiagramZoomed(host: HTMLElement): boolean {
 }
 
 /** 图挂上去了，给它装上缩放。图本身画得下的时候什么都看不见。 */
-export function attachDiagramZoom(host: HTMLElement): void {
-  if (zooms.has(host)) return
-  const record: DiagramZoom = { zoom: null }
+export function attachDiagramZoom(host: HTMLElement, surface: HTMLElement): void {
+  const svg = surface.querySelector('svg')
+  if (!svg || zooms.has(host)) return
+  const record: DiagramZoom = { zoom: null, surface, cleanSVG: svg.cloneNode(false) as SVGSVGElement }
   zooms.set(host, record)
-  zoomHosts.add(host)
   void loadPele().then(({ enableZoom }) => {
     // 引擎是懒加载的，回来时这块 DOM 可能已经被换掉了
-    if (!host.isConnected) return
-    record.zoom = enableZoom(host, {
+    if (!host.isConnected || zooms.get(host) !== record) return
+    record.zoom = enableZoom(surface, {
       labels: isChinese()
         ? { zoomIn: '放大', zoomOut: '缩小', reset: '还原到适合宽度' }
         : { zoomIn: 'Zoom in', zoomOut: 'Zoom out', reset: 'Reset zoom' },
@@ -117,28 +118,48 @@ export function detachDiagramZoom(host: HTMLElement): void {
   const record = zooms.get(host)
   if (!record) return
   zooms.delete(host)
-  zoomHosts.delete(host)
   record.zoom?.destroy()
 }
 
-/**
- * 导出（PNG / PDF）拿的是屏幕上这份 DOM 的序列化结果，缩放会跟着一起出去：用户放大看图
- * 之后导出，纸上就是一角被裁掉的图，右上角还多一排缩放按钮。所以序列化之前把视口还原、
- * 把控件藏起来，序列化完立刻恢复（同步的，屏幕上不会闪）。
- */
-export function withDiagramZoomPaused<T>(run: () => T): T {
-  const hidden: { element: HTMLElement; display: string }[] = []
-  for (const host of zoomHosts) {
-    zooms.get(host)?.zoom?.reset()
-    const controls = host.querySelector<HTMLElement>('.pele-zoom')
-    if (controls && controls.style.display !== 'none') {
-      hidden.push({ element: controls, display: controls.style.display })
-      controls.style.display = 'none'
-    }
+/** 导出使用完整图。把放大视图移出布局并固定尺寸，避免其观察器重置缩放或拖拽位置。 */
+export function prepareDiagramExport(): () => void {
+  const restore: Array<() => void> = []
+  for (const [host, record] of zooms) {
+    const { surface, cleanSVG } = record
+    const svg = surface.querySelector('svg')
+    if (!svg || !isZoomed(record)) continue
+    const size = surface.getBoundingClientRect()
+    const style = surface.getAttribute('style')
+    const active = document.activeElement
+    const focused = (active instanceof HTMLElement || active instanceof SVGElement) && surface.contains(active) ? active : null
+    const exportSurface = document.createElement('div')
+    exportSurface.className = 'cm-md-mermaid-surface cm-md-mermaid-export'
+    const exportSVG = cleanSVG.cloneNode(false) as SVGSVGElement
+    exportSVG.append(...Array.from(svg.childNodes, node => node.cloneNode(true)))
+    exportSurface.append(exportSVG)
+    // Clip the live surface before its screen width can affect Chromium's print scaling.
+    const parked = document.createElement('div')
+    parked.className = 'cm-md-mermaid-parked'
+    parked.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;'
+    surface.style.width = `${size.width}px`
+    surface.style.height = `${size.height}px`
+    parked.append(surface)
+    host.append(exportSurface, parked)
+    restore.push(() => {
+      exportSurface.remove()
+      parked.replaceWith(surface)
+      if (style === null) surface.removeAttribute('style')
+      else surface.setAttribute('style', style)
+      if (focused?.isConnected) focused.focus({ preventScroll: true })
+    })
   }
-  try {
-    return run()
-  } finally {
-    for (const item of hidden) item.element.style.display = item.display
-  }
+  return () => restore.forEach(cleanup => cleanup())
+}
+
+/** PNG 快照只携带纸面副本，避免同时序列化正在看的那张图。 */
+export function exportImageHTML(root: HTMLElement): string {
+  if (!root.querySelector('.cm-md-mermaid-export')) return root.innerHTML
+  const snapshot = root.cloneNode(true) as HTMLElement
+  snapshot.querySelectorAll('.cm-md-mermaid-parked').forEach(surface => surface.remove())
+  return snapshot.innerHTML
 }
