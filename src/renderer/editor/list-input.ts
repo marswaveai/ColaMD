@@ -178,6 +178,38 @@ function parseOrderDigits(digits: string): number {
   return Number.isFinite(n) && n >= 0 ? n : 1
 }
 
+/** 列表项里的空段落上回车：这一段换成同级的新项，和段末连按两次回车出新项一致。 */
+function enterEmptyItemParagraph(view: EditorView, line: Line): boolean {
+  const { state } = view
+  const { doc } = state
+  const quote = QUOTE_PREFIX_RE.exec(line.text)?.[0] ?? ''
+  const lead = line.text.slice(quote.length)
+  if (!lead || lead.trim() || line.number < 3 || !isBlankAfterQuote(doc.line(line.number - 1).text)) return false
+  let prev = doc.line(line.number - 1)
+  while (prev.number > 1 && isBlankAfterQuote(prev.text)) prev = doc.line(prev.number - 1)
+  if (isBlankAfterQuote(prev.text)) return false
+  const tree = syntaxTree(state)
+  const column = expandIndent(lead)
+  for (let node: SyntaxNode | null = tree.resolveInner(prev.to, -1); node; node = node.parent) {
+    if (node.name !== 'ListItem') continue
+    const first = doc.lineAt(node.from)
+    const self = parseEditableListLine(tree, first.text, first.from)
+    if (!self || first.from + self.markerStart !== node.from || self.quoteDepth !== countQuotes(quote)) continue
+    if (column < self.lead + self.markerWidth) continue
+    const number = self.kind === 'ordered' ? parseOrderDigits(self.digits) + 1 : 0
+    const marker = first.text.slice(0, self.markerStart) + (self.kind === 'ordered' ? String(number) + self.delim : self.bullet)
+      + first.text.slice(self.markerEnd, self.markerEnd + 1) + (self.box ? '[ ] ' : '')
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert: marker },
+      selection: { anchor: line.from + marker.length },
+      annotations: self.kind === 'ordered' ? continueNumbering.of({ line: line.number, start: number }) : undefined,
+      scrollIntoView: true, userEvent: 'input',
+    })
+    return true
+  }
+  return false
+}
+
 // 项内正文和标记行共用切分点。只吃掉同一段的软换行，后续块留在切口右侧。
 function splitListItem(view: EditorView, line: Line, parsed: ParsedListLine | null): boolean {
   const { state } = view
@@ -191,6 +223,8 @@ function splitListItem(view: EditorView, line: Line, parsed: ParsedListLine | nu
   const first = doc.lineAt(item.from)
   const self = parsed ?? parseEditableListLine(tree, first.text, first.from)
   if (!self || first.from + self.markerStart !== item.from) return false
+  // 项里的第二段及以后：回车在同一项里新起一段（见 handleEnter 的续段分支），不拆出新项。
+  if (!parsed && paragraph?.prevSibling && paragraph.prevSibling.name !== 'ListMark') return false
   // 标记后多打的空格是正文：切分点以「标记 + 一个空格」为界，光标后的空格跟着正文走。
   const content = first.from + self.bodyStart
   const hasTail = item.to > first.to
@@ -276,6 +310,7 @@ function handleEnter(view: EditorView): boolean {
   const nestedInList = !!startParsed && !!enclosingQuote
     && enclosingQuote.from >= startLine.from + startParsed.contentOffset
     && range.head > enclosingQuote.from
+  if (range.empty && !startParsed && enterEmptyItemParagraph(view, startLine)) return true
   if (range.empty && !nestedInList && splitListItem(view, startLine, startParsed)) return true
   if (startParsed?.kind === 'ordered' && !nestedInList) {
     if (!range.empty) {
@@ -350,10 +385,22 @@ function handleEnter(view: EditorView): boolean {
       ? quoteContinuationPrefix(state, enclosingQuote) : quotePrefix + indent
     if (!prefix) return continuation && range.empty && range.head === startLine.to
       && startLine.number < state.doc.lines && enterVisibleLine(view)
+    let from = range.from, to = range.to
+    const paragraph = continuation && range.empty
+      ? ancestorAt(tree, startLine.from + quotePrefix.length + lead.length, 'Paragraph', 1) : null
+    if (paragraph) {
+      // 光标在上一行末尾或续行正文前的空白里：换掉段内的软换行，续行正文前的空白不带到新段落。
+      const row = range.head === startLine.to && paragraph.to > startLine.to ? state.doc.line(startLine.number + 1) : startLine
+      const text = row.from + lineTextOffset(row.text)
+      if (row !== startLine || (range.head >= row.from + structuralPrefixLength(state.doc, tree, row) && range.head <= text)) {
+        to = text
+        if (row.from > paragraph.from && !ancestorAt(tree, row.from - 1, 'HardBreak')) from = row.from - 1
+      }
+    }
     const insert = `\n${prefix.replace(/[ \t]+$/, '')}\n${prefix}`
     view.dispatch({
-      changes: { from: range.from, to: range.to, insert },
-      selection: { anchor: range.from + insert.length },
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
       annotations: nestedInList ? preserveListNumbering.of(true) : undefined,
       scrollIntoView: true,
       userEvent: 'input',
