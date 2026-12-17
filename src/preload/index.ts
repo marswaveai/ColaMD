@@ -1,4 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+// 菜单描述的结构见 src/shared/editor-menu.ts；preload 的 rootDir 够不到 shared，这里按不透明数据转交
+type EditorMenuItem = object
+interface EditorMenuRequest {
+  session: number
+  anchor?: { x: number; y: number }
+  image?: { src: string; point?: { x: number; y: number } }
+}
 
 export interface SiblingFile {
   name: string
@@ -8,7 +15,7 @@ export interface SiblingFile {
 
 type FileOpenedData = { path: string | null; content: string; fileUrl: string | null }
 type ImageExportPreset = 'desktop' | 'mobile'
-type ImageExportSnapshot = { tableLayout?: string; html: string; styles: string; bodyClass: string; background: string }
+type ImageExportSnapshot = { sourcePath?: string | null; tableLayout?: string; html: string; styles: string; bodyClass: string; background: string }
 export type FileManagerName = 'finder' | 'explorer' | 'file-manager'
 
 const pendingFileOpened: FileOpenedData[] = []
@@ -30,6 +37,13 @@ export interface ElectronAPI {
   getFileManagerName: () => Promise<FileManagerName>
   revealFile: () => Promise<boolean>
   showEntryContextMenu: (path: string, kind: 'file' | 'directory') => Promise<void>
+  showEditorContextMenu: (items: EditorMenuItem[], request: EditorMenuRequest) => Promise<void>
+  pickImage: () => Promise<string | null>
+  editorImageAction: (action: 'reveal' | 'copy', session: number) => Promise<void>
+  /** 右键菜单的「粘贴」：只在这次菜单会话仍有效时读剪贴板 */
+  readEditorClipboard: (session: number) => Promise<{ text: string; html: string } | null>
+  /** 菜单命令；来自右键菜单的带上那次菜单的编号，来自菜单栏的没有 */
+  onEditorCommand: (callback: (id: string, session?: number) => void) => void
   renameFile: (path: string, name: string) => Promise<{ path?: string; error?: string }>
   onRequestRenameFile: (callback: (path: string) => void) => void
   onFileRenamed: (callback: (data: { oldPath: string; newPath: string; fileUrl: string }) => void) => void
@@ -45,9 +59,9 @@ export interface ElectronAPI {
   onOpenInNewTab: (callback: (path: string, fragment?: string, line?: number) => void) => void
   saveFile: (content: string, expectedPath?: string, rebuildMenu?: boolean, autosave?: boolean) => Promise<string | null>
   saveFileAs: (content: string, expectedPath?: string) => Promise<string | null>
-  exportPDF: () => Promise<boolean>
-  exportHTML: (snapshot: { content: string; document: string; html: string; styles: string; bodyClass: string }) => Promise<boolean>
-  exportDOCX: (payload: { content: string; images: Record<string, string> }) => Promise<boolean>
+  exportPDF: (slides?: boolean, exportId?: number) => Promise<boolean>
+  exportHTML: (snapshot: { sourcePath?: string | null; content: string; document: string; styles: string; bodyClass: string }) => Promise<boolean>
+  exportDOCX: (payload: { sourcePath?: string | null; content: string; images: Record<string, string> }) => Promise<boolean>
   exportImage: (snapshot: ImageExportSnapshot, preset: ImageExportPreset) => Promise<boolean>
   getLanguage: () => Promise<'zh' | 'en'>
   onLanguageChanged: (callback: (language: 'zh' | 'en') => void) => void
@@ -67,7 +81,7 @@ export interface ElectronAPI {
   onMenuSaveAs: (callback: () => void) => void
   onMenuNewTab: (callback: () => void) => void
   onMenuCloseTab: (callback: () => void) => void
-  onMenuExportPDF: (callback: () => void) => void
+  onMenuExportPDF: (callback: (slides: boolean) => void) => void
   onMenuExportHTML: (callback: () => void) => void
   onMenuExportDOCX: (callback: () => void) => void
   onMenuExportImage: (callback: (preset: ImageExportPreset) => void) => void
@@ -114,6 +128,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFileManagerName: () => ipcRenderer.invoke('get-file-manager-name') as Promise<FileManagerName>,
   revealFile: () => ipcRenderer.invoke('reveal-file') as Promise<boolean>,
   showEntryContextMenu: (path: string, kind: 'file' | 'directory') => ipcRenderer.invoke('entry-context-menu', path, kind) as Promise<void>,
+  showEditorContextMenu: (items: EditorMenuItem[], request: EditorMenuRequest) => ipcRenderer.invoke('editor-context-menu', items, request) as Promise<void>,
+  pickImage: () => ipcRenderer.invoke('editor-pick-image') as Promise<string | null>,
+  editorImageAction: (action: 'reveal' | 'copy', session: number) => ipcRenderer.invoke('editor-image-action', action, session) as Promise<void>,
+  readEditorClipboard: (session: number) => ipcRenderer.invoke('editor-clipboard-read', session) as Promise<{ text: string; html: string } | null>,
+  onEditorCommand: (callback: (id: string, session?: number) => void) => {
+    ipcRenderer.on('editor:command', (_event, id: string, session?: number) => callback(id, session))
+  },
   renameFile: (path: string, name: string) => ipcRenderer.invoke('rename-file', path, name),
   onRequestRenameFile: (callback: (path: string) => void) => {
     ipcRenderer.on('request-rename-file', (_event, path: string) => callback(path))
@@ -139,9 +160,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   saveFile: (content: string, expectedPath?: string, rebuildMenu?: boolean, autosave?: boolean) => ipcRenderer.invoke('save-file', content, expectedPath, rebuildMenu, autosave),
   saveFileAs: (content: string, expectedPath?: string) => ipcRenderer.invoke('save-file-as', content, expectedPath),
-  exportPDF: () => ipcRenderer.invoke('export-pdf'),
-  exportHTML: (snapshot: { content: string; document: string; html: string; styles: string; bodyClass: string }) => ipcRenderer.invoke('export-html', snapshot),
-  exportDOCX: (payload: { content: string; images: Record<string, string> }) => ipcRenderer.invoke('export-docx', payload),
+  exportPDF: (slides?: boolean, exportId?: number) => ipcRenderer.invoke('export-pdf', slides, exportId),
+  exportHTML: (snapshot: { sourcePath?: string | null; content: string; document: string; styles: string; bodyClass: string }) => ipcRenderer.invoke('export-html', snapshot),
+  exportDOCX: (payload: { sourcePath?: string | null; content: string; images: Record<string, string> }) => ipcRenderer.invoke('export-docx', payload),
   exportImage: (snapshot: ImageExportSnapshot, preset: ImageExportPreset) => ipcRenderer.invoke('export-image', snapshot, preset),
   getLanguage: () => ipcRenderer.invoke('get-language') as Promise<'zh' | 'en'>,
   onLanguageChanged: (callback: (language: 'zh' | 'en') => void) => {
@@ -186,8 +207,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onMenuSaveAs: (callback: () => void) => {
     ipcRenderer.on('menu-save-as', () => callback())
   },
-  onMenuExportPDF: (callback: () => void) => {
-    ipcRenderer.on('menu-export-pdf', () => callback())
+  onMenuExportPDF: (callback: (slides: boolean) => void) => {
+    ipcRenderer.on('menu-export-pdf', (_event, slides) => callback(slides === true))
   },
   onMenuExportHTML: (callback: () => void) => {
     ipcRenderer.on('menu-export-html', () => callback())

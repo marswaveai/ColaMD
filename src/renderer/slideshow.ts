@@ -71,7 +71,10 @@ export function deckBounds(root: Element): Map<number, { first: Element; last: E
   const pages = new Map<number, { first: Element; last: Element }>()
   for (const line of Array.from(root.children)) {
     const page = pageOfLine(line)
-    if (page === null || line.classList.contains('cm-md-hr')) continue
+    if (page === null) continue
+    if (line.matches('.cm-md-hr, .cm-md-frontmatter')) continue
+    if (line.matches('.cm-line') && !line.textContent?.trim()
+      && !line.querySelector(':scope > :not(br, img.cm-widgetBuffer)')) continue
     const bounds = pages.get(page)
     if (bounds) bounds.last = line
     else pages.set(page, { first: line, last: line })

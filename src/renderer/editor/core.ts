@@ -10,15 +10,16 @@
 // 验收脚本直接消费那一半，所以保真的证明不需要真实浏览器。
 
 import { tableEditing } from './table-editing'
-import { Compartment, EditorState, RangeSet } from '@codemirror/state'
-import { EditorView, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor, Decoration } from '@codemirror/view'
+import { tableCommandKeymap } from './table-commands'
+import { containerPaste } from './paste-input'
+import { Compartment, EditorState } from '@codemirror/state'
+import { EditorView, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor } from '@codemirror/view'
 import { perLineDrawSelection, tripleClickLineSelection } from './selection-layer'
-import { syntaxTree } from '@codemirror/language'
 import { undo, redo } from '@codemirror/commands'
 import { paragraphLayout } from './paragraph-layout'
+import { codeFence, restoreFenceCursor } from './code-fence'
 import { livePreview, setEditorFocus, setMeasureHost } from './live-preview'
 import { listInput } from './list-input'
-import { QUOTE_PREFIX_RE, frontmatterEnd, isActiveOrderedListLine, parseListLine } from './list-model'
 import { codeBlockSelectAll } from './code-select'
 import { searchHighlightField } from './search-highlight'
 import { stateExtensions, editableCompartment, bodyStart } from './state'
@@ -64,70 +65,6 @@ export function getEditorHandle(): EditorHandle | null {
   return handle
 }
 
-/**
- * 列表前缀与任务复选框的原子区间：
- *   1. 任务项的 `[ ]` / `[x]` 换成 checkbox widget，声明为原子区间让左右键一次跨过（#164）；
- *   2. 渲染模式下有序列表项的前缀（前导空格 + `1.` + 空格）同样声明为原子区间，
- *      避免光标停在 `1` 与 `.` 之间误把 `1.` 敲成 `10.` 触发整表跳号。
- */
-const listPrefixAtomicRanges = EditorView.atomicRanges.of((view) => {
-  const doc = view.state.doc
-  const tree = syntaxTree(view.state)
-  const fmEnd = frontmatterEnd(doc)
-  const ranges: { from: number; to: number }[] = []
-
-  // 1. 有序列表行（只守护真有序项或刚敲完的空 `1. `，不锁普通折行里的 `2026. 敬请期待`）
-  const seenLines = new Set<number>()
-  for (const vp of view.visibleRanges) {
-    const startLine = doc.lineAt(vp.from).number
-    const endLine = doc.lineAt(vp.to).number
-    for (let ln = startLine; ln <= endLine; ln++) {
-      if (seenLines.has(ln)) continue
-      seenLines.add(ln)
-      const parsed = isActiveOrderedListLine(doc, tree, ln, fmEnd)
-      if (!parsed) continue
-      const line = doc.line(ln)
-      const from = line.from + parsed.quoteLen
-      const to = line.from + parsed.contentOffset
-      if (to > from) ranges.push({ from, to })
-    }
-  }
-
-  // 2. 无序任务项复选框（只扫可见视口，避免大文档全树遍历；有序任务项已被上面整段覆盖）
-  for (const vp of view.visibleRanges) {
-    tree.iterate({
-      from: vp.from,
-      to: vp.to,
-      enter: (node) => {
-        if (node.name !== 'TaskMarker') return
-        const line = doc.lineAt(node.from)
-        const parsed = parseListLine(line.text)
-        if (!parsed || parsed.kind === 'ordered') return
-        const prefix = doc.sliceString(line.from, node.from)
-        const quoteLen = QUOTE_PREFIX_RE.exec(prefix)?.[0].length ?? 0
-        const listPart = prefix.slice(quoteLen)
-        const from = /^[ \t]*(?:[-*+]|\d+[.)]) +$/.test(listPart) ? line.from + quoteLen : node.from
-        const trailing = doc.sliceString(node.to, Math.min(node.to + 1, line.to)) === ' ' ? node.to + 1 : node.to
-        if (trailing > from) ranges.push({ from, to: trailing })
-      },
-    })
-  }
-
-  ranges.sort((a, b) => a.from - b.from || a.to - b.to)
-  const merged: { from: number; to: number }[] = []
-  for (const r of ranges) {
-    const last = merged[merged.length - 1]
-    if (last && r.from <= last.to) {
-      if (r.to > last.to) last.to = r.to
-    } else {
-      merged.push({ ...r })
-    }
-  }
-  return RangeSet.of(merged.map((r) => ATOMIC_MARK.range(r.from, r.to)), true)
-})
-
-const ATOMIC_MARK = Decoration.replace({})
-
 export function createEditorCore(parent: HTMLElement, options: EditorOptions = {}): EditorHandle {
   const changeListener = options.onChange
   const themeLayout = new Compartment()
@@ -151,6 +88,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 「没改过的字节不许变」这条纪律。
     livePreview,
     paragraphLayout,
+    // 代码块的收尾围栏渲染时收起，光标不停进去（见 code-fence.ts）
+    codeFence,
     // 焦点变化要重算装饰：只有**正在编辑**的那一行才显示源码（见 live-preview 的 setEditorFocus）。
     // 用 DOM 事件而不是 EditorView.focusChangeEffect，是因为后者在创建时就已带焦点的编辑器上
     // 不会触发；下面创建完 view 之后补了一次初始值。
@@ -171,10 +110,12 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // 检索高亮。面板靠 effect 改它，而 effect 得有 StateField 接住；
     // 不装这一条，检索面板会以为高亮画上了，实际什么也没发生。
     searchHighlightField,
-    // 列表前缀与任务复选框原子区间：一次跨过 `[ ] ` 与有序列表的 `1. ` 前缀。
-    listPrefixAtomicRanges,
+    // 表格里 ⌥↑ / ⌥↓ 移动行（右键菜单「移动」的快捷键）
+    tableCommandKeymap,
     tableEditing,
     tripleClickLineSelection,
+    // 多行粘贴留在插入点所在的列表、引用和代码块里（见 paste-input.ts）
+    containerPaste,
     editableCompartment.of(EditorView.editable.of(options.editable ?? true)),
     // 只有请求完整字符串的调用方才需要展开文本树。
     EditorView.updateListener.of((update) => {
@@ -187,6 +128,9 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
   const view = new EditorView({
     state: EditorState.create({ doc: options.doc ?? '', extensions: extension }),
     parent,
+    dispatchTransactions(transactions, view) {
+      view.update(transactions.length === 1 ? [restoreFenceCursor(transactions[0])] : transactions)
+    },
   })
   // 异步画完的图会改块高，widget 拿不到 view，由这里记一份（见 live-preview 的 remeasureAfterDraw）
   setMeasureHost(view)
@@ -199,13 +143,19 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     getText: () => view.state.doc.toString(),
 
     setText(text: string, clearHistory = false): void {
-      if (view.state.doc.toString() === text) return
+      const before = view.state.doc.toString()
+      if (before === text) return
       // 换文件时必须把撤销栈清掉，否则撤销会跨文档串味。光标也要落到正文开头：
       // 属性区是收起来的，停在它里面敲出来的字会看不见（见 state.ts 的 bodyStart）。
-      const next = clearHistory
-        ? EditorState.create({ doc: text, selection: { anchor: bodyStart(text) }, extensions: extension })
-        : view.state.update({ changes: { from: 0, to: view.state.doc.length, insert: text } }).state
-      view.setState(next)
+      if (clearHistory) {
+        view.setState(EditorState.create({ doc: text, selection: { anchor: bodyStart(text) }, extensions: extension }))
+        return
+      }
+      // 从源码模式带回的编辑要保留未改的前后文，才能识别原有围栏的归属。
+      let from = 0, to = before.length, end = text.length
+      while (from < to && from < end && before[from] === text[from]) from++
+      while (to > from && end > from && before[to - 1] === text[end - 1]) { to--; end-- }
+      view.setState(view.state.update({ changes: { from, to, insert: text.slice(from, end) } }).state)
     },
 
     appendText(text: string): void {
