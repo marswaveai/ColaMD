@@ -68,8 +68,13 @@ export interface ParsedListLine {
   markerWidth: number
   /** 任务框及后随空白（如 `"[ ] "`），无则为空串 */
   box: string
-  /** 正文起始偏移（相对 line.from） */
+  /** 正文起始偏移（相对 line.from），含标记后多打的空格：按 Markdown 它们算标记宽度 */
   contentOffset: number
+  /**
+   * 正文第一个可编辑位置（相对 line.from）：标记、任务框各只带一个分隔空格。
+   * 多打的空格是用户敲的字，光标能停进去、退格一次删一个，与渲染层只藏「标记 + 一个空格」一致。
+   */
+  bodyStart: number
   /** 去掉前缀后是否为空项 */
   isEmpty: boolean
 }
@@ -177,6 +182,7 @@ export function parseListLine(text: string): ParsedListLine | null {
   const markerEnd = markerStart + markerLen
   const spaceEnd = markerEnd + spaces.length
   const contentOffset = spaceEnd + box.length
+  const bodyStart = box ? spaceEnd + 4 : markerEnd + 1
   const markerWidth = markerLen + expandIndent(spaces, lead + markerLen)
   const isEmpty = text.slice(contentOffset).trim() === ''
   return {
@@ -195,6 +201,7 @@ export function parseListLine(text: string): ParsedListLine | null {
     markerWidth,
     box,
     contentOffset,
+    bodyStart,
     isEmpty,
   }
 }
@@ -247,6 +254,47 @@ export function parseEditableListLine(tree: Tree, text: string, lineFrom: number
 }
 
 const EXCLUDED_NODES = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'Table', 'CommentBlock'])
+
+/**
+ * 行首空白里属于容器缩进（列表正文列 `columns` 之前）的字符数。
+ * 跨过正文列的制表符归属看后面是什么：
+ *   · `'body'`：后面是代码，多出来的列是代码自己的缩进，制表符留给代码；
+ *   · `'container'`：后面是段落，正文前的空白不产生缩进，制表符整个算容器缩进（CommonMark 的部分制表符规则）。
+ */
+export function containerIndentLength(text: string, columns: number, crossingTab: 'body' | 'container'): number {
+  let length = 0
+  while (length < text.length && (text[length] === ' ' || text[length] === '\t')
+    && (crossingTab === 'body'
+      ? expandIndent(text.slice(0, length + 1)) <= columns
+      : expandIndent(text.slice(0, length)) < columns)) length++
+  return length
+}
+
+/** 行首引用标记和空白之后、正文开始处距行首的字符数。 */
+export function lineTextOffset(text: string): number {
+  const quote = QUOTE_PREFIX_RE.exec(text)?.[0].length ?? 0
+  return quote + /^[ \t]*/.exec(text.slice(quote))![0].length
+}
+
+/**
+ * 行首属于结构的字符数：引用标记（每个 `>` 带一个空格），以及所在列表项正文那几列缩进。
+ * 段落正文行多出来的空格是用户打的字，不算进去，光标能停进去、退格一次删一个。
+ * 列表标记行、代码、空行等其他行，行首空白整段仍算结构。
+ */
+export function structuralPrefixLength(doc: Text, tree: Tree, line: { from: number; text: string }): number {
+  const quote = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
+  const text = lineTextOffset(line.text)
+  if (text === quote || text === line.text.length) return text
+  let node: SyntaxNode | null = tree.resolveInner(line.from + text, 1)
+  // 任务项的正文节点是 Task，和段落一样处理。
+  const prose = (name: string) => name === 'Paragraph' || name === 'Task'
+  while (node && !prose(node.name) && !/^(?:ListItem|Blockquote|Document)$/.test(node.name)) node = node.parent
+  if (!node || !prose(node.name)) return text
+  let item: SyntaxNode | null = node.parent
+  while (item && item.name !== 'ListItem') item = item.parent
+  const owner = item && item.from < line.from ? parseListLine(doc.lineAt(item.from).text) : null
+  return quote + containerIndentLength(line.text.slice(quote, text), owner ? owner.lead + owner.markerWidth : 0, 'container')
+}
 
 /** 同行只有制表空白时，解析器可能把空列表项的正文识别成缩进代码。 */
 export function isEmptyListCode(doc: Text, code: SyntaxNode): boolean {

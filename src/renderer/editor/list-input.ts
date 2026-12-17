@@ -33,6 +33,9 @@ import {
   isBlankAfterQuote,
   isEmptyListCode,
   isExcludedLine,
+  structuralPrefixLength,
+  containerIndentLength,
+  lineTextOffset,
   parseEditableListLine,
   parseListLine,
   preserveListNumbering,
@@ -188,7 +191,8 @@ function splitListItem(view: EditorView, line: Line, parsed: ParsedListLine | nu
   const first = doc.lineAt(item.from)
   const self = parsed ?? parseEditableListLine(tree, first.text, first.from)
   if (!self || first.from + self.markerStart !== item.from) return false
-  const content = first.from + self.contentOffset
+  // 标记后多打的空格是正文：切分点以「标记 + 一个空格」为界，光标后的空格跟着正文走。
+  const content = first.from + self.bodyStart
   const hasTail = item.to > first.to
   if (self.isEmpty && !hasTail) return false
   if (parsed && !self.isEmpty && paragraph?.parent?.from !== item.from) return false
@@ -196,23 +200,28 @@ function splitListItem(view: EditorView, line: Line, parsed: ParsedListLine | nu
   if (parsed && pos === line.to && self.kind === 'ordered' && !self.isEmpty
     && paragraph?.nextSibling?.name.endsWith('List') && doc.lineAt(paragraph.nextSibling.from).number === line.number + 1) return false
 
+  // 续行的容器缩进止于哪里、正文从哪里开始。两者之间是用户多打的空白，正文前的空白不产生缩进。
   const bodyAt = (row: Line) => {
     const { from, lead } = subtreeIndent(row, self.quoteDepth)
-    return expandIndent(lead) >= self.lead + self.markerWidth ? from + lead.length : null
+    const column = self.lead + self.markerWidth
+    return expandIndent(lead) >= column
+      ? { body: from + containerIndentLength(lead, column, 'container'), text: row.from + lineTextOffset(row.text) } : null
   }
   let from = Math.max(pos, content), to = from
   if (!parsed) {
-    const body = bodyAt(line)
-    if (body === null || pos < body) return false // 顶格懒续行按普通正文处理
+    const row = bodyAt(line)
+    if (row === null || pos < row.body) return false // 顶格懒续行按普通正文处理
+    if (pos < row.text) to = row.text
   }
   if (paragraph && !self.isEmpty) {
     const right = pos === line.to && paragraph.to > pos ? doc.line(line.number + 1) : line
-    const body = right.number > first.number ? bodyAt(right) : null
-    if (body !== null && (pos === right.from - 1 || pos === body)
-      && paragraph.from < right.from && paragraph.to > body
+    const row = right.number > first.number ? bodyAt(right) : null
+    // 在续行正文前的空白里回车，按在行首断开：这些空白不跟到新项，否则新项标记后空格过多会变成缩进代码。
+    if (row !== null && (pos === right.from - 1 || (pos >= row.body && pos <= row.text))
+      && paragraph.from < right.from && paragraph.to > row.text
       && !ancestorAt(tree, right.from - 1, 'HardBreak')) {
       from = right.from - 1
-      to = body
+      to = row.text
     }
   }
   const before = from === content && !!parsed
@@ -222,7 +231,7 @@ function splitListItem(view: EditorView, line: Line, parsed: ParsedListLine | nu
   const gap = loose ? '\n' + self.quotePrefix.trimEnd() + '\n' : '\n'
   const number = parseOrderDigits(self.digits)
   const marker = self.kind === 'ordered' ? String(before ? number : number + 1) + self.delim : self.bullet
-  const prefix = first.text.slice(0, self.markerStart) + marker + first.text.slice(self.markerEnd, self.spaceEnd) + (self.box ? '[ ] ' : '')
+  const prefix = first.text.slice(0, self.markerStart) + marker + first.text.slice(self.markerEnd, self.markerEnd + 1) + (self.box ? '[ ] ' : '')
   const insert = before ? prefix + gap : gap + prefix
   if (before) from = to = first.from
   // 拆到 10.、100. 等更宽的标记下时，同步移动归新项的续行和子块。
@@ -332,7 +341,9 @@ function handleEnter(view: EditorView): boolean {
     const quotePrefix = QUOTE_PREFIX_RE.exec(startLine.text)?.[0] ?? ''
     const lead = /^[ \t]*/.exec(startLine.text.slice(quotePrefix.length))![0]
     const continuation = continuationParagraph(state, startLine, startLine.from + quotePrefix.length + lead.length)
-    const indent = quotePrefix || continuation ? lead : ''
+    // 只带结构缩进：段落开头多打的空格是正文，不抄到新段落上（抄多了会变成缩进代码）。
+    const indent = quotePrefix || continuation
+      ? startLine.text.slice(quotePrefix.length, Math.max(quotePrefix.length, structuralPrefixLength(state.doc, tree, startLine))) : ''
     let depth = 0
     for (let node = enclosingQuote; node; node = node.parent) if (node.name === 'Blockquote') depth++
     const prefix = enclosingQuote && (nestedInList || countQuotes(quotePrefix) < depth)
@@ -352,17 +363,31 @@ function handleEnter(view: EditorView): boolean {
 
   // 无序空列表项（含紧跟普通段落下方刚敲完 `- `、尚未被语法树拆出 BulletList 的空项）：
   // 嵌套空项先退一级，一级空项直接清空前缀退出列表。
-  if (startParsed.kind === 'bullet' && startParsed.isEmpty && range.head >= startLine.from + startParsed.contentOffset) {
+  if (startParsed.kind === 'bullet' && startParsed.isEmpty && range.head >= startLine.from + startParsed.bodyStart) {
     if (startParsed.lead > 0) return indentSingleLine(view, startLine.number, -1)
     return exitListItem(view, startLine, startParsed.quoteLen, 'input')
   }
 
   // 无序项正文首字前（`- |甲`）：与有序项 2b 一致，在上方插入完整的空同级项，光标留在原正文前。
   // 交给 continueMarkup 会先削掉光标前的空白，上一行只剩 `-`，渲染层不认它是列表（见 hasListSpace）。
-  const bulletStart = startLine.from + startParsed.contentOffset
+  const bulletStart = startLine.from + startParsed.bodyStart
+  const indent = startLine.text.slice(startParsed.quoteLen, startParsed.quoteLen + startParsed.leadChars)
+  const marker = `${startParsed.quotePrefix}${indent}${startParsed.bullet} ${startParsed.box ? '[ ] ' : ''}`
+  // 光标停在标记后多打的空格里：在光标处拆开，光标后的空格和正文跟到新的一项，新项标记后只带一个空格。
+  // 交给 continueMarkup 会把多打的空格当成标记宽度抄到新项上，还会削掉光标前的空白。
+  if (startParsed.kind === 'bullet' && !startParsed.isEmpty && range.empty
+    && range.head > bulletStart && range.head <= startLine.from + startParsed.contentOffset) {
+    const insert = `\n${marker}`
+    view.dispatch({
+      changes: { from: range.head, insert },
+      selection: { anchor: range.head + insert.length },
+      scrollIntoView: true,
+      userEvent: 'input',
+    })
+    return true
+  }
   if (startParsed.kind === 'bullet' && !startParsed.isEmpty && range.head <= bulletStart) {
-    const indent = startLine.text.slice(startParsed.quoteLen, startParsed.quoteLen + startParsed.leadChars)
-    const upper = `${startParsed.quotePrefix}${indent}${startParsed.bullet} ${startParsed.box ? '[ ] ' : ''}\n`
+    const upper = `${marker}\n`
     const changes = state.changes({ from: startLine.from, to: startLine.from, insert: upper })
     view.dispatch({
       changes,
@@ -385,7 +410,8 @@ function handleOrderedEnter(
 ): boolean {
   const { state } = view
   const { tree, fmEnd } = getTreeAndFm(state)
-  const contentStart = line.from + self.contentOffset
+  // 按光标切分时以「标记 + 一个空格」为正文起点：多打的空格是正文，光标前的留在原项，光标后的跟到新项。
+  const contentStart = line.from + self.bodyStart
   const block = scanListBlock(state.doc, line.number, tree, fmEnd)
 
   // 1. 空项（选区为空且正文为空）
@@ -510,9 +536,9 @@ function deleteTaskBox(view: EditorView): boolean {
   if (isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
   const self = parseEditableListLine(tree, line.text, line.from)
   if (!self || !self.box) return false
-  const contentStart = line.from + self.contentOffset
-  if (range.head !== contentStart) return false
+  if (range.head !== line.from + self.bodyStart) return false
 
+  const contentStart = line.from + self.contentOffset
   const boxStart = contentStart - self.box.length
   view.dispatch({
     changes: { from: boxStart, to: contentStart, insert: '' },
@@ -558,6 +584,31 @@ function unindentStrippedItem(view: EditorView): boolean {
 }
 
 /**
+ * 正文里连续的空白，退格一次只删一个字符。标记后多打的空格、引用里多打的空格、段首的空格都是用户
+ * 敲的字：自带的退格会把标记后的空白一口删光，或在行首空白里按缩进单位删。
+ * 只有一个空白（紧贴标记的分隔）时照旧交给后面的处理。代码等块里光标前全是空白时，
+ * 那是代码自己的缩进，保留按缩进单位删；引用、列表里的代码行光标前有标记，也一次删一个。
+ */
+function deleteSpaceBackward(view: EditorView): boolean {
+  const { state } = view
+  if (state.readOnly || view.composing || state.selection.ranges.length > 1) return false
+  const range = state.selection.main
+  if (!range.empty) return false
+  const line = state.doc.lineAt(range.head)
+  if (range.head - line.from < 2 || !/^[ \t]{2}$/.test(state.sliceDoc(range.head - 2, range.head))) return false
+  const { tree, fmEnd } = getTreeAndFm(state)
+  if (line.from <= fmEnd) return false
+  if (/^[ \t]*$/.test(state.sliceDoc(line.from, range.head)) && isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
+  view.dispatch({
+    changes: { from: range.head - 1, to: range.head },
+    selection: { anchor: range.head - 1 },
+    scrollIntoView: true,
+    userEvent: 'delete.backward',
+  })
+  return true
+}
+
+/**
  * 行首与紧贴标记之后的退格：
  *   · 有序列表：
  *       - 缩进子项 -> 整棵子树退一级缩进；
@@ -575,7 +626,7 @@ function deleteAtLineStart(view: EditorView): boolean {
   if (isExcludedLine(state.doc, tree, line.number, fmEnd)) return false
 
   const self = parseEditableListLine(tree, line.text, line.from)
-  if (self && range.head <= line.from + self.contentOffset) {
+  if (self && range.head <= line.from + self.bodyStart) {
     if (self.lead > 0) return indentSingleLine(view, line.number, -1)
 
     const block = scanListBlock(state.doc, line.number, tree, fmEnd)
@@ -1036,7 +1087,7 @@ function indentSingleLine(view: EditorView, lineNumber: number, direction: 1 | -
     const target = indentParent(state, block, lineNumber, actualItem)
     if (!target) {
       // 没有可挂靠的同级前项：在正文光标处写制表符。空项不加保护，原有的空项连按 Tab 不变。
-      insertBodyTab(view, line.from + self.contentOffset, range.from, range.to, !self.isEmpty)
+      insertBodyTab(view, line.from + self.bodyStart, range.from, range.to, !self.isEmpty)
       return true
     }
 
@@ -1352,6 +1403,7 @@ export const listInput: Extension = [
     { key: 'Backspace', run: deleteTaskBox },
     { key: 'Backspace', run: (view) => joinContainerCode(view, -1) },
     { key: 'Backspace', run: deleteAtLineStart },
+    { key: 'Backspace', run: deleteSpaceBackward },
     { key: 'Backspace', run: view => !view.state.readOnly && !view.composing && deleteMarkupBackward(view) },
     { key: 'Delete', run: (view) => joinContainerCode(view, 1) },
     { key: 'Delete', run: deleteNextLinePrefix },

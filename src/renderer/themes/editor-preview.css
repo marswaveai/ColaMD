@@ -266,7 +266,7 @@
 .cm-content :is(.cm-md-li-ordered, .cm-md-li-ordered-cont).cm-md-li-d4 { --li-hang: var(--li-ordered-4); }
 
 .cm-content .cm-md-li:not(.cm-md-li-blank) {
-  --li-indent: calc(var(--li-level) * var(--li-step) + var(--li-hang) + var(--li-extra, 0em));
+  --li-indent: calc(var(--li-level) * var(--li-step) + var(--li-hang));
   padding-left: var(--li-indent);
 }
 

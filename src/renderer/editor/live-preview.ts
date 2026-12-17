@@ -28,7 +28,7 @@ import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import katex from 'katex'
 import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRange } from './math-scan'
 import { inlineMathClickOffset } from './inline-math-click'
-import { QUOTE_PREFIX_RE, countQuotes, expandIndent, isEmptyListCode, parseListLine } from './list-model'
+import { QUOTE_PREFIX_RE, countQuotes, expandIndent, containerIndentLength, isEmptyListCode, parseListLine, structuralPrefixLength } from './list-model'
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
@@ -203,11 +203,8 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
     const paragraph = paragraphs.find(block => block.from <= line.to && block.to > line.from)
     const lead = /^[ \t]*/.exec(line.text.replace(QUOTE_PREFIX_RE, ''))![0]
     const emptyBody = n > first && isBlank && parsed && expandIndent(lead) >= parsed.lead + parsed.markerWidth
-    const extra = parsed && n > first && paragraph && !isBlank
-      ? Math.max(0, expandIndent(lead) - parsed.lead - parsed.markerWidth) : 0
     const lineAttrs = {
       ...attributes,
-      ...(extra ? { style: `--li-extra: ${extra * 0.25}em` } : {}),
       ...(paragraph ? { 'data-list-paragraph': String(paragraph.from) } : {}),
     }
     const lineClass = n > first && isBlank && !emptyBody && !innerQuote
@@ -221,29 +218,21 @@ function pushListItemLines(state: EditorState, node: SyntaxNode, ranges: Decorat
     // 代码自己多出来的缩进照常显示（复制、导出读的也是显示出来的代码）。
     if (n > first && !isBlank && parsed && !innerQuote && fences.some(code => code.from <= line.to && code.to >= line.from)) {
       const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
-      const length = leadingColumnsLength(line.text.slice(quoteLen), parsed.lead + parsed.markerWidth)
+      const length = containerIndentLength(line.text.slice(quoteLen), parsed.lead + parsed.markerWidth, 'body')
       if (length > 0) ranges.push({ from: line.from + quoteLen, to: line.from + quoteLen + length, deco: hideLinePrefix })
     }
     // 列表项内的普通缩进续行：CSS 的 cm-md-li-* 已经给了对应层级的左缩进，
-    // 藏掉行首源码里的对齐空格/制表符，避免屏幕上叠出双倍缩进。
+    // 藏掉行首源码里属于列表的对齐空格/制表符，避免屏幕上叠出双倍缩进。多打的空格是正文，照常显示。
     if (n > first && !isBlank && paragraph) {
       const quoteLen = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
-      const leadLen = /^[ \t]+/.exec(line.text.slice(quoteLen))?.[0].length ?? 0
       const hideFrom = line.from + quoteLen
+      const hideTo = line.from + structuralPrefixLength(state.doc, tree, line)
       const atLead = tree.resolveInner(hideFrom, 1).name
-      if (leadLen > 0 && (atLead === 'Paragraph' || atLead === 'ListItem' || atLead === 'Task')) {
-        ranges.push({ from: hideFrom, to: hideFrom + leadLen, deco: hideLinePrefix })
+      if (hideTo > hideFrom && (atLead === 'Paragraph' || atLead === 'ListItem' || atLead === 'Task')) {
+        ranges.push({ from: hideFrom, to: hideTo, deco: hideLinePrefix })
       }
     }
   }
-}
-
-/** 行首空白里不超过 `columns` 列的那一段有几个字符。跨过边界的制表符不算进去。 */
-function leadingColumnsLength(text: string, columns: number): number {
-  let length = 0
-  while (length < text.length && (text[length] === ' ' || text[length] === '\t')
-    && expandIndent(text.slice(0, length + 1)) <= columns) length++
-  return length
 }
 
 /** 把区间藏起来（只是看不见，文本还在）。 */
@@ -1829,7 +1818,7 @@ export function renderedLinePrefix(state: EditorState, line: Line): number {
     if (from <= end || /^[ \t]*$/.test(state.sliceDoc(end, from))) end = Math.max(end, to)
   })
   const parsed = end > line.from ? parseListLine(line.text) : null
-  return parsed && end > line.from + parsed.markerStart ? Math.max(end, line.from + parsed.contentOffset) : end
+  return parsed && end > line.from + parsed.markerStart ? Math.max(end, line.from + parsed.bodyStart) : end
 }
 
 const renderedPrefixAtoms = EditorView.atomicRanges.of(view => {

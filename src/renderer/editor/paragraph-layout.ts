@@ -6,7 +6,7 @@ import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { excludedRanges, frontmatterRange, scanMath, type Excluded } from './math-scan'
 import { relocateCursor, verticalGoal } from './vertical-cursor'
-import { countQuotes, isDeeperEmptyQuote, parseListLine, QUOTE_PREFIX_RE } from './list-model'
+import { countQuotes, isDeeperEmptyQuote, lineTextOffset, parseListLine, QUOTE_PREFIX_RE, structuralPrefixLength } from './list-model'
 import { quoteLineAttributes } from './live-preview'
 
 interface Block {
@@ -259,7 +259,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
       if (to > from) {
         // 空段那一行的 `>`、缩进也藏在分隔里：光标停在它们后面，退格就是撤掉这个空段。
         const next = line < toLine || (after?.tail && line === toLine) ? state.doc.line(line) : null
-        gaps.push({ from, to, right: to + 1 + (next ? /^[ \t>]*/.exec(next.text)![0].length : 0) })
+        gaps.push({ from, to, right: to + 1 + (next ? structuralPrefixLength(state.doc, syntaxTree(state), next) : 0) })
         decorations.push({ from, to, value: Decoration.replace({ widget: separatorWidget }) })
       }
       if (line < toLine) empty(line)
@@ -326,7 +326,7 @@ function layoutRanges(state: EditorState, protectedRanges: Protection, plan: Pla
   const reach = (lineNumber: number): void => {
     const line = state.doc.line(lineNumber)
     const gap = gaps.at(-1)
-    const prefix = /^[ \t>]*/.exec(line.text)![0].length
+    const prefix = structuralPrefixLength(state.doc, syntaxTree(state), line)
     if (gap && gap.right === line.from && prefix) gap.right = line.from + prefix
   }
   if (plan.container) {
@@ -457,7 +457,8 @@ const blankText = (text: string) => /^[ \t>]*$/.test(text)
 function layoutBlock(state: EditorState, node: SyntaxNode): Block {
   const first = state.doc.lineAt(node.from)
   const heading = /^ATXHeading([1-6])$/.exec(node.name)
-  const marker = heading ? /^ {0,3}#{1,6}[ \t]+/.exec(first.text) : null
+  // 只算 `#` 和一个分隔空格；多打的空格是标题正文里的字，光标能停进去、一次删一个。
+  const marker = heading ? /^ {0,3}#{1,6}[ \t]/.exec(first.text) : null
   // HTMLBlock 的 to 可以恰好是下一行行首，不能把那一行分隔空行算进块里。
   let last = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
   // 松散列表的项会把后面的分隔空行包进来，块终点按最后一行有字的行算。
@@ -774,8 +775,10 @@ function softBreakAt(state: EditorState, pos: number) {
   if (number <= 1 || number > state.doc.lines) return null
   const next = state.doc.line(number)
   const prefix = QUOTE_PREFIX_RE.exec(next.text)?.[0] ?? ''
-  const to = next.from + prefix.length
-  if (pos !== line.to && pos !== to) return null
+  // 续行正文前的空白不产生缩进：光标在这段空白里也按行首断开，空白不带到新段落，否则会变成缩进代码。
+  const after = next.from + prefix.length
+  const to = next.from + lineTextOffset(next.text)
+  if (pos !== line.to && (pos < after || pos > to)) return null
 
   const from = next.from - 1
   if (hiddenRangeAt(state, next.from) || state.field(paragraphLayoutField).protected
