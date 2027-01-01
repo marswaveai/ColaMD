@@ -64,6 +64,22 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.sign && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ matrix.sign && secrets.APPLE_TEAM_ID || '' }}
 
+      # Built in its own folder, so a failed build leaves nothing behind for the
+      # upload, and with its own update file (latest-arm64.yml), so latest.yml
+      # stays x64 only. A failure here must not hold back the release.
+      # No "Setup" in the name: colamd.com links the first Setup-*.exe of a release.
+      - name: Build Windows arm64 distributables
+        if: matrix.platform == 'win'
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          npx electron-builder --win nsis zip --arm64 --publish never \
+            -c.directories.output=release-arm64 \
+            -c.nsis.artifactName='${productName}-${version}-win-${arch}.${ext}' \
+            -c.publish.channel=latest-arm64
+          mv release-arm64/ColaMD-* release-arm64/latest-arm64.yml release/
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.platform }}

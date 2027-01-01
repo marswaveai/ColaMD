@@ -70,7 +70,7 @@ ColaMD does not ask you to change your habits. It works well alongside Obsidian,
 | Platform | Format |
 |----------|--------|
 | macOS    | `.dmg` |
-| Windows  | `.exe` |
+| Windows  | `.exe` (`-arm64.exe` for Arm PCs) |
 | Linux    | `.AppImage` / `.deb` |
 
 On macOS the community-maintained Homebrew cask follows each release: `brew install --cask colamd`.
