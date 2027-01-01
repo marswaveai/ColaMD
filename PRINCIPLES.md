@@ -53,7 +53,7 @@
 
 1. 用 `git log <上一个 tag>..main --oneline` 确认本版攒下的全部提交，不靠记忆。
 2. 对齐四处：`package.json` 版本号、`resources/demo/changelog.md`（同时是 CI 自动提取的 Release Notes）、对应演示文件（⌘⇧D）、中英文 README 路线图。
-3. 推送 tag 等三平台全绿，核对 Release 资产齐全：macOS 双架构 dmg/zip、Windows exe/免安装 zip、Linux AppImage/deb、blockmap 与 `latest*.yml`。
+3. 推送 tag 等三平台全绿，核对 Release 资产齐全：macOS 双架构 dmg/zip、Windows exe/免安装 zip（x64 与 arm64）、Linux AppImage/deb、blockmap 与 `latest*.yml`。
 4. 核对上传完整性用 `latest*.yml` 里的 size 比对 Release 资产 size；公证看 macOS 日志里的两条 `notarization successful`，不必每次下载整包。
 5. 发版后真机安装确认能启动且本版修复可见，补 `docs/social/` 对外文案。
 6. 不重打 tag 掩盖问题；取消或重跑的构建收尾时说明原因。

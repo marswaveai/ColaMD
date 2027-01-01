@@ -94,7 +94,7 @@ ColaMD 不要求你改变现有习惯，也适合与 Obsidian、Typora、VS Code
 | 平台      | 格式                   |
 | ------- | -------------------- |
 | macOS   | `.dmg`               |
-| Windows | `.exe`               |
+| Windows | `.exe`（Arm 电脑选 `-arm64.exe`） |
 | Linux   | `.AppImage` / `.deb` |
 
 macOS 上也可以用社区维护的 Homebrew Cask，它跟着每次发布更新：`brew install --cask colamd`。
